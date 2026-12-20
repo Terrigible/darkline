@@ -824,11 +824,14 @@ pub fn other_pane(app: &App, k: &Kit, dark: bool, side: usize) -> El {
 /// The wheel over a pane: ⌘ zooms, else it scrolls.
 fn wheel(s: &mut App, e: WheelEvent, tx: &mut rune::Tx) -> bool {
     if e.mods.cmd {
-                s.pinch(-e.dy / 200.0, [e.x, e.y]);
-                tx.wake_after(std::time::Duration::from_millis(60));
-                tx.live_only();
-                return true;
-            }
+        let anchor = [e.x, e.y];
+        #[cfg(target_arch = "wasm32")]
+        let anchor = crate::edit::placement::wheel_anchor(s).unwrap_or(anchor);
+        s.pinch(-e.dy / 200.0, anchor);
+        tx.wake_after(std::time::Duration::from_millis(60));
+        tx.live_only();
+        return true;
+    }
     // Shift turns a mouse wheel sideways (macOS has already made it dx itself); a tilt or
     // horizontal wheel and a trackpad bring dx. A trackpad's gestures go as `Tab::wheel`
     // has them; a mouse wheel stops at the ends.
@@ -845,7 +848,10 @@ fn wheel(s: &mut App, e: WheelEvent, tx: &mut rune::Tx) -> bool {
 }
 
 fn magnify(s: &mut App, e: MagnifyEvent, tx: &mut rune::Tx) -> bool {
-    s.pinch(e.delta, [e.x, e.y]);
+    let anchor = [e.x, e.y];
+    #[cfg(target_arch = "wasm32")]
+    let anchor = crate::edit::placement::wheel_anchor(s).unwrap_or(anchor);
+    s.pinch(e.delta, anchor);
     if e.phase == GesturePhase::Ended && !e.wheel {
         s.commit_pinch();
     } else {

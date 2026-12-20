@@ -6,6 +6,8 @@ use reader_core::{Point, Size};
 use rune::{Cursor, CursorImage, El, Live, Pixels, Tx, el};
 
 const OPACITY: f32 = 0.6;
+#[cfg(target_arch = "wasm32")]
+const HINT_ROW: f32 = 36.0;
 
 #[cfg(target_arch = "wasm32")]
 mod web;
@@ -29,6 +31,8 @@ struct Preview {
     over_hint: bool,
     #[cfg(target_arch = "wasm32")]
     layer: Option<web::Layer>,
+    #[cfg(target_arch = "wasm32")]
+    motion: Option<web::Motion>,
 }
 
 pub fn active(s: &App) -> bool {
@@ -121,12 +125,29 @@ pub fn hover(s: &mut App, pointer: Option<Point>, tx: &mut Tx) {
     if active(s) {
         // The viewer also handles links and scroll bars. Keep any commit they requested.
         tx.chain_step(|tx| {
+            #[cfg(target_arch = "wasm32")]
+            if let Some(motion) = s.edit.placement.preview.as_ref().and_then(|p| p.motion.as_ref()) {
+                motion.reset();
+            }
             s.edit.placement.pointer = pointer;
             if !poll(s) {
                 tx.live_only();
             }
         });
     }
+}
+
+// The web host anchors wheel zoom at the last move Rune saw. The browser
+// may have moved the preview further without waking Rune.
+#[cfg(target_arch = "wasm32")]
+pub fn wheel_anchor(s: &App) -> Option<[f32; 2]> {
+    let state = &s.edit.placement;
+    let preview = state.preview.as_ref()?;
+    if preview.tab != s.tab()?.id || !active(s) {
+        return None;
+    }
+    let at = preview.motion.as_ref()?.pointer().or(state.pointer)?;
+    Some([at.x, at.y])
 }
 
 /// Recheck even a stationary pointer when the pages scroll or zoom underneath it.
@@ -146,6 +167,11 @@ fn target(s: &App) -> Option<(u64, usize, Size, Point, f32)> {
 /// The OS moves the signature or stamp while it fits around the pointer. At page edges
 /// the preview stops at the paper.
 pub fn poll(s: &mut App) -> bool {
+    // A scroll or zoom can move the page before the next ordinary hover.
+    #[cfg(target_arch = "wasm32")]
+    if let Some(at) = s.edit.placement.preview.as_ref().and_then(|p| p.motion.as_ref()).and_then(web::Motion::pointer) {
+        s.edit.placement.pointer = Some(at);
+    }
     if !active(s) {
         s.edit.placement.pointer = None;
     }
@@ -161,6 +187,8 @@ pub fn poll(s: &mut App) -> bool {
             cursor_scale: None, over_hint: false,
             #[cfg(target_arch = "wasm32")]
             layer: None,
+            #[cfg(target_arch = "wasm32")]
+            motion: web::Motion::new(),
         });
     }
     #[cfg(target_arch = "wasm32")]
@@ -191,12 +219,16 @@ pub fn poll(s: &mut App) -> bool {
             let [w, h] = dims.map(|v| v as f32 * z);
             // Both browser layers draw above the viewer. Make room for the artwork
             // in the bottom hint row (24 pt high, inset by 12 pt).
-            let over_hint = top + h >= s.viewport[1] - 36.0;
+            let over_hint = top + h >= s.viewport[1] - HINT_ROW;
             changed |= std::mem::replace(&mut p.over_hint, over_hint) != over_hint;
             if fits {
                 p.layer = None;
             } else if changed && p.layer.is_none() {
                 p.layer = web::Layer::new(px);
+            }
+            if let Some(motion) = &p.motion {
+                let paper = [at.x - pt.x * z, at.y - pt.y * z, size.w * z, size.h * z];
+                motion.update(viewport, paper, [w, h], at, fits, p.layer.as_ref());
             }
             if let Some(layer) = &mut p.layer {
                 layer.place(viewport, [left, top], [w, h]);
