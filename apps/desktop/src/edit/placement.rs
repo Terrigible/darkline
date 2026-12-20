@@ -20,7 +20,6 @@ struct Preview {
     // A failed thumbnail shouldn't retry on every move. The press can still place it.
     image: Option<(Pixels, [f64; 2])>,
     rect: Live<[f32; 4]>,
-    #[cfg(not(target_arch = "wasm32"))]
     cursor_scale: Option<(f32, f32)>,
     cursor: Option<CursorImage>,
     centered: bool,
@@ -41,8 +40,24 @@ pub(super) fn preview_height([w, h]: [f32; 2]) -> f32 {
     (512.0 * h / w.max(h)).round().max(1.0)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(target_arch = "wasm32")]
 fn cursor_size([width, height]: [f32; 2], scale: f32) -> Option<(u32, u32, f32)> {
+    // The 128 px browser limit applies to the CSS size. Rune's image-set can
+    // supply twice as many pixels without changing the impression's footprint.
+    if width.max(height) > 128.0 || width.min(height) < 2.0 {
+        return None;
+    }
+    let mouse = web_sys::window()?.match_media("(hover: hover) and (pointer: fine)").ok()??;
+    if !mouse.matches() || !web_sys::css::supports_with_value("cursor", "image-set(url(blob:cursor) 2x) 0 0, auto").ok()? {
+        return None;
+    }
+    let density = if scale > 1.0 { 2.0 } else { 1.0 };
+    Some((width.round() as u32 * density as u32, height.round() as u32 * density as u32, density))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn cursor_size(points: [f32; 2], scale: f32) -> Option<(u32, u32, f32)> {
+    let [width, height] = points.map(|v| (v * scale).round());
     if width.max(height) > 1024.0 || width.min(height) < 2.0 {
         return None;
     }
@@ -61,11 +76,10 @@ fn cursor_size([width, height]: [f32; 2], scale: f32) -> Option<(u32, u32, f32)>
     })
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn placement_cursor(px: &Pixels, dims: [f64; 2], zoom: f32, scale: f32) -> Option<CursorImage> {
     use pic_scale::{ImageSize, ImageStore, ImageStoreMut, ResamplingFunction, Scaler};
 
-    let (cw, ch, density) = cursor_size(dims.map(|v| (v as f32 * zoom * scale).round()), scale)?;
+    let (cw, ch, density) = cursor_size(dims.map(|v| v as f32 * zoom), scale)?;
     px.with_rgba(|w, h, bytes| {
         let mut rgba = if (w, h) == (cw, ch) {
             bytes.to_vec()
@@ -120,8 +134,7 @@ fn target(s: &App) -> Option<(u64, usize, Size, Point, f32)> {
 }
 
 /// The OS moves the signature or stamp while it fits around the pointer. At page edges
-/// the preview stops at the paper. Browsers can silently reject large CSS cursors, so
-/// keep the same artwork on the page there.
+/// the preview stops at the paper.
 pub fn poll(s: &mut App) -> bool {
     if !active(s) {
         s.edit.placement.pointer = None;
@@ -135,25 +148,27 @@ pub fn poll(s: &mut App) -> bool {
         let image = if sign::placing(s) { sign::preview(s, size) } else { stamping::preview(s, page, size) };
         s.edit.placement.preview = Some(Preview {
             tab, page, size, image, rect: Live::new([0.0; 4]), cursor: None, centered: false,
-            #[cfg(not(target_arch = "wasm32"))]
             cursor_scale: None,
         });
     }
     let Some(p) = &mut s.edit.placement.preview else { return changed };
-    if let Some((_px, dims)) = &p.image {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            // Rune builds NSCursor images at 2x even on a 1x screen. Other hosts use
-            // the window's scale. Match the host so it doesn't resize the image again.
-            let scale = if cfg!(target_os = "macos") { 2.0 } else { s.scale };
-            if p.cursor_scale != Some((z, scale)) {
-                p.cursor_scale = Some((z, scale));
-                p.cursor = placement_cursor(_px, *dims, z, scale);
-                changed = true;
-            }
+    if let Some((px, dims)) = &p.image {
+        // Rune builds NSCursor images at 2x even on a 1x screen.
+        let scale = if cfg!(target_os = "macos") { 2.0 } else { s.scale };
+        if p.cursor_scale != Some((z, scale)) {
+            p.cursor_scale = Some((z, scale));
+            p.cursor = placement_cursor(px, *dims, z, scale);
+            changed = true;
         }
         let [x, y, x1, y1] = bounds(size, [pt.x as f64, pt.y as f64], *dims);
         let fits = p.cursor.is_some() && x == pt.x as f64 - dims[0] / 2.0 && y == pt.y as f64 - dims[1] / 2.0;
+        // Chromium can discard a cursor that overlaps browser chrome. Keep the
+        // preview clipped to the viewer when a zoomed page extends off screen.
+        #[cfg(target_arch = "wasm32")]
+        let fits = fits && s.edit.placement.pointer.is_some_and(|at| {
+            let [w, h] = dims.map(|v| (v as f32 * z / 2.0).ceil());
+            at.x >= w && at.x + w <= s.viewport[0] && at.y >= h && at.y + h <= s.viewport[1]
+        });
         changed |= std::mem::replace(&mut p.centered, fits) != fits;
         if !fits {
             p.rect.snap([x, y, x1 - x, y1 - y].map(|v| v as f32 * z));

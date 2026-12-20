@@ -96,6 +96,7 @@ serde_json = "1"
 toml_edit = "0.25"
 # Reading mode's figures (src/reading/images.rs) and agents' page images (src/agents/live.rs).
 png = "0.18"
+pic-scale = { version = "0.7.12", default-features = false }
 # Agents' images and OpenCode auth (src/agents/).
 base64 = { version = "0.22", optional = true }
 # Passwords wiped from memory when dropped (edit/document.rs).
@@ -110,7 +111,6 @@ libc = "0.2"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 reader-plugins = { path = "../../crates/plugins", features = ["engine"] }
-pic-scale = { version = "0.7.12", default-features = false }
 # SVG artwork placed as PDF vectors (reader-ops): off in the browser, where usvg is ~400 KB of
 # app_bg.wasm. The base dependency above keeps every other feature as the wasm build has them.
 reader-ops = { path = "../../crates/ops", default-features = false, features = ["svg"] }
@@ -139,7 +139,7 @@ js-sys = "0.3"
 rune = { git = "https://github.com/anomalyco/rune", rev = "d525746df3cf35fdf6750bd2aba2d673360559ea", default-features = false, features = ["web-browser", "web-video"] }
 # The document's own bytes as one Blob the element streams from (media/web_source.rs), and the
 # object URL that owns them until a frame after the clip leaves the tree.
-web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "Url", "Window", "Headers", "Request", "RequestInit", "RequestMode", "RequestCredentials", "RequestRedirect", "Response"] }
+web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "Url", "Window", "Headers", "Request", "RequestInit", "RequestMode", "RequestCredentials", "RequestRedirect", "Response", "css", "MediaQueryList"] }
 
 # Windows system calls, local time for the "Saved 14:32" receipt
 # (src/recovery.rs), whether a process runs (src/print), and agents' same-user checks and pipe
