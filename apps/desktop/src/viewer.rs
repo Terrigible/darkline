@@ -824,8 +824,7 @@ pub fn other_pane(app: &App, k: &Kit, dark: bool, side: usize) -> El {
 /// The wheel over a pane: ⌘ zooms, else it scrolls.
 fn wheel(s: &mut App, e: WheelEvent, tx: &mut rune::Tx) -> bool {
     if e.mods.cmd {
-        let anchor = crate::edit::placement::zoom_anchor(s, [e.x, e.y]);
-        s.pinch(-e.dy / 200.0, anchor);
+        s.pinch(-e.dy / 200.0, [e.x, e.y]);
         tx.wake_after(std::time::Duration::from_millis(60));
         tx.live_only();
         return true;
@@ -846,8 +845,7 @@ fn wheel(s: &mut App, e: WheelEvent, tx: &mut rune::Tx) -> bool {
 }
 
 fn magnify(s: &mut App, e: MagnifyEvent, tx: &mut rune::Tx) -> bool {
-    let anchor = crate::edit::placement::zoom_anchor(s, [e.x, e.y]);
-    s.pinch(e.delta, anchor);
+    s.pinch(e.delta, [e.x, e.y]);
     if e.phase == GesturePhase::Ended && !e.wheel {
         s.commit_pinch();
     } else {

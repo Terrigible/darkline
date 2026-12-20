@@ -4,7 +4,6 @@ use super::{sign, stamping};
 use crate::app::App;
 use reader_core::{Point, Size};
 use rune::{Cursor, CursorImage, El, Live, Pixels, Tx, el};
-use std::cell::Cell;
 
 const OPACITY: f32 = 0.6;
 #[cfg(target_arch = "wasm32")]
@@ -16,10 +15,7 @@ mod web;
 
 #[derive(Default)]
 pub(crate) struct State {
-    #[cfg(not(target_arch = "wasm32"))]
-    pointer: Cell<Option<Point>>,
-    #[cfg(target_arch = "wasm32")]
-    pointer: std::rc::Rc<Cell<Option<Point>>>,
+    pointer: Option<Point>,
     preview: Option<Preview>,
 }
 
@@ -36,8 +32,6 @@ struct Preview {
     over_hint: bool,
     #[cfg(target_arch = "wasm32")]
     layer: Option<web::Layer>,
-    #[cfg(target_arch = "wasm32")]
-    motion: Option<web::Motion>,
 }
 
 pub fn active(s: &App) -> bool {
@@ -118,25 +112,12 @@ pub fn hover(s: &mut App, pointer: Option<Point>, tx: &mut Tx) {
     if active(s) {
         // The viewer also handles links and scroll bars. Keep any commit they requested.
         tx.chain_step(|tx| {
-            s.edit.placement.pointer.set(pointer);
+            s.edit.placement.pointer = pointer;
             if !poll(s) {
                 tx.live_only();
             }
         });
     }
-}
-
-// The browser can move the preview without sending Rune a hover event.
-pub fn zoom_anchor(s: &App, fallback: [f32; 2]) -> [f32; 2] {
-    let state = &s.edit.placement;
-    if cfg!(target_arch = "wasm32") && active(s)
-        && let Some(p) = &state.preview
-        && s.tab().is_some_and(|tab| tab.id == p.tab)
-        && let Some(at) = state.pointer.get()
-    {
-        return [at.x, at.y];
-    }
-    fallback
 }
 
 /// Recheck even a stationary pointer when the pages scroll or zoom underneath it.
@@ -156,9 +137,9 @@ fn target(s: &App, p: Point) -> Option<(u64, usize, Size, Point, f32)> {
 /// the preview stops at the paper.
 pub fn poll(s: &mut App) -> bool {
     if !active(s) {
-        s.edit.placement.pointer.set(None);
+        s.edit.placement.pointer = None;
     }
-    let pointer = s.edit.placement.pointer.get();
+    let pointer = s.edit.placement.pointer;
     let Some((tab, page, size, pt, z)) = pointer.and_then(|at| target(s, at)) else {
         return s.edit.placement.preview.take().is_some();
     };
@@ -171,8 +152,6 @@ pub fn poll(s: &mut App) -> bool {
             cursor_scale: None, over_hint: false,
             #[cfg(target_arch = "wasm32")]
             layer: None,
-            #[cfg(target_arch = "wasm32")]
-            motion: web::Motion::new(s.edit.placement.pointer.clone()),
         });
     }
     #[cfg(target_arch = "wasm32")]
@@ -198,8 +177,7 @@ pub fn poll(s: &mut App) -> bool {
     changed |= std::mem::replace(&mut p.centered, fits) != fits;
     #[cfg(target_arch = "wasm32")]
     if let Some(at) = pointer {
-        let paper = [at.x - pt.x * z, at.y - pt.y * z, size.w * z, size.h * z];
-        let position = [paper[0] + x as f32 * z, paper[1] + y as f32 * z];
+        let position = [at.x + (x as f32 - pt.x) * z, at.y + (y as f32 - pt.y) * z];
         let extent = dims.map(|v| v as f32 * z);
         let over_hint = position[1] + extent[1] >= s.viewport[1] - HINT_ROW;
         changed |= std::mem::replace(&mut p.over_hint, over_hint) != over_hint;
@@ -207,9 +185,6 @@ pub fn poll(s: &mut App) -> bool {
             p.layer = None;
         } else if changed && p.layer.is_none() {
             p.layer = web::Layer::new(px);
-        }
-        if let Some(motion) = &p.motion {
-            motion.update(viewport, paper, extent, at, p.cursor.is_some(), p.layer.as_ref());
         }
         if let Some(layer) = &mut p.layer {
             layer.place(viewport, position, extent);

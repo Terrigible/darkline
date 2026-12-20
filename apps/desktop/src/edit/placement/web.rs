@@ -1,11 +1,9 @@
 //! Keep the document canvas still while a large impression follows the pointer.
 
-use super::{App, OPACITY, Pixels, Point, Size, bounds};
+use super::{App, OPACITY, Pixels};
 use crate::split;
-use std::cell::{Cell, RefCell};
-use std::rc::Rc;
-use wasm_bindgen::{Clamped, JsCast, closure::Closure};
-use web_sys::{CanvasRenderingContext2d, CssStyleDeclaration, HtmlCanvasElement, HtmlElement, ImageData, PointerEvent};
+use wasm_bindgen::{Clamped, JsCast};
+use web_sys::{CanvasRenderingContext2d, CssStyleDeclaration, HtmlCanvasElement, HtmlElement, ImageData};
 
 pub(super) fn cursor_size([width, height]: [f32; 2], scale: f32) -> Option<(u32, u32, f32)> {
     // The 128 px browser limit applies to the CSS size. Rune's image-set can
@@ -41,6 +39,7 @@ pub(super) struct Layer {
     style: CssStyleDeclaration,
     viewport: [f32; 4],
     size: [f32; 2],
+    position: Option<[f32; 2]>,
 }
 
 impl Layer {
@@ -60,7 +59,7 @@ impl Layer {
         style.set_css_text(&format!("position:absolute;left:0;top:0;opacity:{OPACITY};will-change:transform"));
         clip.append_child(&canvas).ok()?;
         doc.body()?.append_child(&clip).ok()?;
-        Some(Self { clip, style, viewport: [0.0; 4], size: [0.0; 2] })
+        Some(Self { clip, style, viewport: [0.0; 4], size: [0.0; 2], position: None })
     }
 
     pub(super) fn place(&mut self, viewport: [f32; 4], position: [f32; 2], size: [f32; 2]) {
@@ -77,104 +76,11 @@ impl Layer {
             let _ = self.style.set_property("width", &format!("{w}px"));
             let _ = self.style.set_property("height", &format!("{h}px"));
         }
-        translate(&self.style, position);
-    }
-}
-
-fn translate(style: &CssStyleDeclaration, [x, y]: [f32; 2]) {
-    let _ = style.set_property("transform", &format!("translate3d({x}px,{y}px,0)"));
-}
-
-// Only intercept moves that keep the same page, cursor, scroll bars and hint.
-struct Region {
-    origin: [f32; 2],
-    bounds: [f32; 4],
-    paper: [f32; 4],
-    size: [f64; 2],
-    style: Option<CssStyleDeclaration>,
-    last: Option<[f32; 2]>,
-}
-
-impl Region {
-    fn contains(&self, p: Point) -> bool {
-        let [l, t, r, b] = self.bounds;
-        p.x > l && p.x < r && p.y > t && p.y < b
-    }
-
-    fn place(&mut self, p: Point) {
-        let Some(style) = &self.style else { return };
-        let [left, top, width, height] = self.paper;
-        let pt = [(p.x - left) as f64, (p.y - top) as f64];
-        let [x, y, ..] = bounds(Size::new(width, height), pt, self.size);
-        let position = [left + x as f32, top + y as f32];
-        // The pointer can keep moving after the impression stops at the edge.
-        if self.last != Some(position) {
-            translate(style, position);
-            self.last = Some(position);
+        if self.position != Some(position) {
+            self.position = Some(position);
+            let [x, y] = position;
+            let _ = self.style.set_property("transform", &format!("translate3d({x}px,{y}px,0)"));
         }
-    }
-}
-
-pub(super) struct Motion {
-    canvas: HtmlCanvasElement,
-    listener: Closure<dyn FnMut(PointerEvent)>,
-    region: Rc<RefCell<Option<Region>>>,
-}
-
-impl Motion {
-    pub(super) fn new(pointer: Rc<Cell<Option<Point>>>) -> Option<Self> {
-        let doc = web_sys::window()?.document()?;
-        let canvas = doc.query_selector("canvas[data-rune-canvas]").ok()??.dyn_into::<HtmlCanvasElement>().ok()?;
-        let region = Rc::new(RefCell::new(None::<Region>));
-        let listener = Closure::new({
-            let region = region.clone();
-            move |e: PointerEvent| {
-                let mut current = region.borrow_mut();
-                let Some(area) = current.as_mut() else { return };
-                let at = Point::new(e.client_x() as f32 - area.origin[0], e.client_y() as f32 - area.origin[1]);
-                if !area.contains(at) || e.buttons() != 0 || e.button() != -1 || e.pointer_type() != "mouse" {
-                    *current = None;
-                    return;
-                }
-                // Rune receives the press with its own coordinates. Let it handle
-                // all button, drag, pen, touch, wheel and keyboard events normally.
-                area.place(at);
-                pointer.set(Some(at));
-                e.stop_immediate_propagation();
-            }
-        });
-        canvas.add_event_listener_with_callback_and_bool("pointermove", listener.as_ref().unchecked_ref(), true).ok()?;
-        Some(Self { canvas, listener, region })
-    }
-
-    pub(super) fn update(&self, viewport: [f32; 4], paper: [f32; 4], size: [f32; 2], at: Point, has_cursor: bool, layer: Option<&Layer>) {
-        let [x, y, w, h] = viewport;
-        let [left, top, width, height] = paper;
-        let [hw, hh] = size.map(|v| v * 0.5);
-        let edge = crate::tab::BAR_REVEAL;
-        let hint = h - super::HINT_ROW;
-        let bounds = if has_cursor {
-            // Rune switches between the cursor and the layer at the paper edge.
-            [
-                left.max(0.0) + hw.ceil(), top.max(0.0) + hh.ceil(),
-                (left + width).min(w) - hw.ceil().max(edge),
-                (top + height).min(hint) - hh.ceil(),
-            ]
-        } else {
-            // A large preview stays on its layer all the way to the edge.
-            [left.max(0.0), top.max(0.0), (left + width).min(w - edge), (top + height).min(hint - hh)]
-        };
-        let area = Region {
-            origin: [x, y], bounds, paper, size: size.map(f64::from), last: None,
-            style: layer.map(|l| l.style.clone()),
-        };
-        *self.region.borrow_mut() = ((has_cursor || layer.is_some()) && area.contains(at)).then_some(area);
-    }
-}
-
-impl Drop for Motion {
-    fn drop(&mut self) {
-        let _ = self.canvas.remove_event_listener_with_callback_and_bool("pointermove", self.listener.as_ref().unchecked_ref(), true);
     }
 }
 
