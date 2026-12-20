@@ -282,15 +282,12 @@ pub(super) fn preview(s: &mut App, page: usize, size: reader_core::Size) -> Opti
     let cached = s.edit.sp.cells.as_ref().filter(|_| !paged).and_then(|(cells, _)| {
         cells.iter().find(|c| c.which == which)?.thumb.as_ref()
     });
-    #[cfg(windows)]
-    {
-        let natural = match cached {
-            Some(t) => t.natural,
-            None => engine::draw(&look).ok()?.size,
-        };
-        if let Some(t) = thumb(&look, super::placement::preview_height(natural), 1.0) {
-            return Some((t.px, dimensions(&look, t.natural, size)));
-        }
+    let natural = match cached {
+        Some(t) => t.natural,
+        None => engine::draw(&look).ok()?.size,
+    };
+    if let Some(t) = thumb(&look, super::placement::preview_height(natural), 1.0) {
+        return Some((t.px, dimensions(&look, t.natural, size)));
     }
     if let Some(t) = cached {
         return Some((t.px.clone(), dimensions(&look, t.natural, size)));

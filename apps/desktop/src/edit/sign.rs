@@ -593,7 +593,6 @@ pub(super) fn preview(s: &App, size: reader_core::Size) -> Option<(Pixels, [f64;
     if placing_details(s) { return None; }
     let saved = sg.library.as_ref()?.get(sg.placing?)?;
     let dims = dimensions(Some(&saved.sig), size);
-    #[cfg(windows)]
     if let Some((px, ..)) = thumb(&saved.sig, super::placement::preview_height(saved.sig.size), 1.0) {
         return Some((px, dims));
     }

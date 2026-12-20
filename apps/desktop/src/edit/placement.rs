@@ -20,7 +20,7 @@ struct Preview {
     // A failed thumbnail shouldn't retry on every move. The press can still place it.
     image: Option<(Pixels, [f64; 2])>,
     rect: Live<[f32; 4]>,
-    #[cfg(windows)]
+    #[cfg(not(target_arch = "wasm32"))]
     cursor_scale: Option<(f32, f32)>,
     cursor: Option<CursorImage>,
     centered: bool,
@@ -37,12 +37,11 @@ pub fn cursor(s: &App) -> Cursor {
 
 /// Render the original artwork at twice Rune's maximum cursor resolution. A library
 /// thumbnail loses the small type in a stamp before it even reaches the cursor.
-#[cfg(windows)]
 pub(super) fn preview_height([w, h]: [f32; 2]) -> f32 {
     (512.0 * h / w.max(h)).round().max(1.0)
 }
 
-#[cfg(windows)]
+#[cfg(not(target_arch = "wasm32"))]
 fn cursor_size([width, height]: [f32; 2], scale: f32) -> Option<(u32, u32, f32)> {
     if width.max(height) > 1024.0 || width.min(height) < 2.0 {
         return None;
@@ -62,7 +61,7 @@ fn cursor_size([width, height]: [f32; 2], scale: f32) -> Option<(u32, u32, f32)>
     })
 }
 
-#[cfg(windows)]
+#[cfg(not(target_arch = "wasm32"))]
 fn placement_cursor(px: &Pixels, dims: [f64; 2], zoom: f32, scale: f32) -> Option<CursorImage> {
     use pic_scale::{ImageSize, ImageStore, ImageStoreMut, ResamplingFunction, Scaler};
 
@@ -120,8 +119,9 @@ fn target(s: &App) -> Option<(u64, usize, Size, Point, f32)> {
     l.page_rect(page).contains(world).then(|| (tab.id, page, l.sizes[page], pt, l.zoom))
 }
 
-/// Windows moves the signature or stamp while it fits around the pointer. At page edges
-/// the preview has to stop at the paper even as the pointer keeps moving.
+/// The OS moves the signature or stamp while it fits around the pointer. At page edges
+/// the preview stops at the paper. Browsers can silently reject large CSS cursors, so
+/// keep the same artwork on the page there.
 pub fn poll(s: &mut App) -> bool {
     if !active(s) {
         s.edit.placement.pointer = None;
@@ -135,18 +135,22 @@ pub fn poll(s: &mut App) -> bool {
         let image = if sign::placing(s) { sign::preview(s, size) } else { stamping::preview(s, page, size) };
         s.edit.placement.preview = Some(Preview {
             tab, page, size, image, rect: Live::new([0.0; 4]), cursor: None, centered: false,
-            #[cfg(windows)]
+            #[cfg(not(target_arch = "wasm32"))]
             cursor_scale: None,
         });
     }
     let Some(p) = &mut s.edit.placement.preview else { return changed };
     if let Some((_px, dims)) = &p.image {
-        // Zoom changes the cursor size without having to render page fields again.
-        #[cfg(windows)]
-        if p.cursor_scale != Some((z, s.scale)) {
-            p.cursor_scale = Some((z, s.scale));
-            p.cursor = placement_cursor(_px, *dims, z, s.scale);
-            changed = true;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            // Rune builds NSCursor images at 2x even on a 1x screen. Other hosts use
+            // the window's scale. Match the host so it doesn't resize the image again.
+            let scale = if cfg!(target_os = "macos") { 2.0 } else { s.scale };
+            if p.cursor_scale != Some((z, scale)) {
+                p.cursor_scale = Some((z, scale));
+                p.cursor = placement_cursor(_px, *dims, z, scale);
+                changed = true;
+            }
         }
         let [x, y, x1, y1] = bounds(size, [pt.x as f64, pt.y as f64], *dims);
         let fits = p.cursor.is_some() && x == pt.x as f64 - dims[0] / 2.0 && y == pt.y as f64 - dims[1] / 2.0;
