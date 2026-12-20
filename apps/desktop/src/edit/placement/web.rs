@@ -71,19 +71,35 @@ fn translate(style: &CssStyleDeclaration, [x, y]: [f32; 2]) {
     let _ = style.set_property("transform", &format!("translate3d({x}px,{y}px,0)"));
 }
 
-// Inside this rectangle the only response to a mouse move is a translation.
-// Outside it Rune must recheck the page, edge clamping, scroll bars and hint.
+// Only intercept moves that keep the same page, cursor, scroll bars and hint.
 struct Region {
     origin: [f32; 2],
     bounds: [f32; 4],
+    paper: [f32; 4],
     half: [f32; 2],
     style: Option<CssStyleDeclaration>,
+    last: Option<[f32; 2]>,
 }
 
 impl Region {
     fn contains(&self, p: Point) -> bool {
         let [l, t, r, b] = self.bounds;
         p.x > l && p.x < r && p.y > t && p.y < b
+    }
+
+    fn place(&mut self, p: Point) {
+        let Some(style) = &self.style else { return };
+        let [left, top, width, height] = self.paper;
+        let [hw, hh] = self.half;
+        let position = [
+            (p.x - hw).clamp(left, left + (width - 2.0 * hw).max(0.0)),
+            (p.y - hh).clamp(top, top + (height - 2.0 * hh).max(0.0)),
+        ];
+        // The pointer can keep moving after the impression stops at the edge.
+        if self.last != Some(position) {
+            translate(style, position);
+            self.last = Some(position);
+        }
     }
 }
 
@@ -105,7 +121,7 @@ impl Motion {
             let pointer = pointer.clone();
             move |e: PointerEvent| {
                 let mut current = region.borrow_mut();
-                let Some(area) = current.as_ref() else { return };
+                let Some(area) = current.as_mut() else { return };
                 let at = Point::new(e.client_x() as f32 - area.origin[0], e.client_y() as f32 - area.origin[1]);
                 if !area.contains(at) || e.buttons() != 0 || e.button() != -1 || e.pointer_type() != "mouse" {
                     *current = None;
@@ -113,9 +129,7 @@ impl Motion {
                 }
                 // Rune receives the press with its own coordinates. Let it handle
                 // all button, drag, pen, touch, wheel and keyboard events normally.
-                if let Some(style) = &area.style {
-                    translate(style, [at.x - area.half[0], at.y - area.half[1]]);
-                }
+                area.place(at);
                 pointer.set(Some(at));
                 e.stop_immediate_propagation();
             }
@@ -132,21 +146,28 @@ impl Motion {
         self.pointer.set(None);
     }
 
-    pub(super) fn update(&self, viewport: [f32; 4], paper: [f32; 4], size: [f32; 2], at: Point, native: bool, layer: Option<&Layer>) {
+    pub(super) fn update(&self, viewport: [f32; 4], paper: [f32; 4], size: [f32; 2], at: Point, has_cursor: bool, layer: Option<&Layer>) {
         let [x, y, w, h] = viewport;
         let [left, top, width, height] = paper;
         let [hw, hh] = size.map(|v| v * 0.5);
         let edge = crate::tab::BAR_REVEAL;
-        let area = Region {
-            origin: [x, y], half: [hw, hh],
-            bounds: [
+        let hint = h - super::HINT_ROW;
+        let bounds = if has_cursor {
+            // Rune switches between the cursor and the layer at the paper edge.
+            [
                 left.max(0.0) + hw.ceil(), top.max(0.0) + hh.ceil(),
                 (left + width).min(w) - hw.ceil().max(edge),
-                (top + height).min(h - super::HINT_ROW) - hh.ceil(),
-            ],
+                (top + height).min(hint) - hh.ceil(),
+            ]
+        } else {
+            // A large preview stays on its layer all the way to the edge.
+            [left.max(0.0), top.max(0.0), (left + width).min(w - edge), (top + height).min(hint - hh)]
+        };
+        let area = Region {
+            origin: [x, y], bounds, paper, half: [hw, hh], last: None,
             style: layer.map(|l| l.style.clone()),
         };
-        *self.region.borrow_mut() = ((native || layer.is_some()) && area.contains(at)).then_some(area);
+        *self.region.borrow_mut() = ((has_cursor || layer.is_some()) && area.contains(at)).then_some(area);
     }
 }
 

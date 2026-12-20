@@ -228,7 +228,7 @@ pub fn poll(s: &mut App) -> bool {
             }
             if let Some(motion) = &p.motion {
                 let paper = [at.x - pt.x * z, at.y - pt.y * z, size.w * z, size.h * z];
-                motion.update(viewport, paper, [w, h], at, fits, p.layer.as_ref());
+                motion.update(viewport, paper, [w, h], at, p.cursor.is_some(), p.layer.as_ref());
             }
             if let Some(layer) = &mut p.layer {
                 layer.place(viewport, [left, top], [w, h]);
