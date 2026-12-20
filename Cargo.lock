@@ -3432,6 +3432,7 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation",
+ "pic-scale",
  "png",
  "reader-core",
  "reader-export",

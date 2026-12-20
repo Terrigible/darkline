@@ -3,7 +3,9 @@
 use super::{sign, stamping};
 use crate::app::App;
 use reader_core::{Point, Size};
-use rune::{El, Live, Pixels, Tx, el};
+use rune::{Cursor, CursorImage, El, Live, Pixels, Tx, el};
+
+const OPACITY: f32 = 0.6;
 
 #[derive(Default)]
 pub(crate) struct State {
@@ -18,10 +20,57 @@ struct Preview {
     // A failed thumbnail shouldn't retry on every move. The press can still place it.
     image: Option<(Pixels, [f64; 2])>,
     rect: Live<[f32; 4]>,
+    cursor_scale: Option<(f32, f32)>,
+    cursor: Option<CursorImage>,
+    centered: bool,
 }
 
 pub fn active(s: &App) -> bool {
     sign::placing(s) || stamping::placing(s)
+}
+
+pub fn cursor(s: &App) -> Cursor {
+    s.edit.placement.preview.as_ref().filter(|p| p.centered).and_then(|p| p.cursor)
+        .map_or(Cursor::Default, Cursor::Image)
+}
+
+#[cfg(windows)]
+fn signature_cursor(px: &Pixels, dims: [f64; 2], zoom: f32, scale: f32) -> Option<CursorImage> {
+    use pic_scale::{ImageSize, ImageStore, ImageStoreMut, ResamplingFunction, Scaler};
+
+    // Rune accepts a 256 px source and scales it to at most 1024 device pixels. Beyond
+    // that the cursor would be smaller than the ink the press places.
+    let [width, height] = dims.map(|v| (v as f32 * zoom * scale).round());
+    if width.max(height) > 1024.0 || width.min(height) < 2.0 {
+        return None;
+    }
+    // Rune rounds the scaled sides but floors the hot spot. Find an even source
+    // whose two sides scale to the requested pixels from above, keeping it centred.
+    let (cw, ch, density) = (64..=128).rev().find_map(|half| {
+        let ratio = half as f32 / width.max(height);
+        let [w, h] = [width, height].map(|v| 2.0 * (v * ratio).round());
+        let density = (w / width).min(h / height) * (1.0 - 2.0 * f32::EPSILON);
+        (w / density < width + 0.5 && h / density < height + 0.5)
+            .then_some((w as u32, h as u32, density * scale))
+    })?;
+    px.with_rgba(|w, h, bytes| {
+        let mut rgba = if (w, h) == (cw, ch) {
+            bytes.to_vec()
+        } else {
+            let src = ImageStore::from_slice(bytes, w as usize, h as usize).ok()?;
+            let mut data = vec![0; (cw * ch * 4) as usize];
+            let mut dst = ImageStoreMut::from_slice(&mut data, cw as usize, ch as usize).ok()?;
+            let plan = Scaler::new(ResamplingFunction::Hermite).plan_rgba_resampling(
+                ImageSize::new(w as usize, h as usize), ImageSize::new(cw as usize, ch as usize), true,
+            ).ok()?;
+            plan.resample(&src, &mut dst).ok()?;
+            data
+        };
+        for a in rgba.iter_mut().skip(3).step_by(4) {
+            *a = (*a as f32 * OPACITY).round() as u8;
+        }
+        CursorImage::rgba(cw, ch, &rgba, [cw / 2, ch / 2], density)
+    })?
 }
 
 /// The very same page-space box for the preview and the edit, including near a page edge.
@@ -57,7 +106,8 @@ fn target(s: &App) -> Option<(u64, usize, Size, Point, f32)> {
     l.page_rect(page).contains(world).then(|| (tab.id, page, l.sizes[page], pt, l.zoom))
 }
 
-/// Only a new page needs a new view. Between moves Rune updates just the live rectangle.
+/// Windows moves the signature itself while it fits around the pointer. At page edges
+/// the preview has to stop at the paper even as the pointer keeps moving.
 pub fn poll(s: &mut App) -> bool {
     if !active(s) {
         s.edit.placement.pointer = None;
@@ -65,21 +115,37 @@ pub fn poll(s: &mut App) -> bool {
     let Some((tab, page, size, pt, z)) = target(s) else {
         return s.edit.placement.preview.take().is_some();
     };
-    let changed = s.edit.placement.preview.as_ref().is_none_or(|p| (p.tab, p.page, p.size) != (tab, page, size));
+    let cursor_scale = (cfg!(windows) && sign::placing(s)).then_some((z, s.scale));
+    let mut changed = s.edit.placement.preview.as_ref().is_none_or(|p| {
+        (p.tab, p.page, p.size, p.cursor_scale) != (tab, page, size, cursor_scale)
+    });
     if changed {
         // A custom stamp can include the page number, changing both its words and its width.
         let image = if sign::placing(s) { sign::preview(s, size) } else { stamping::preview(s, page, size) };
-        s.edit.placement.preview = Some(Preview { tab, page, size, image, rect: Live::new([0.0; 4]) });
+        #[cfg(windows)]
+        let cursor = cursor_scale.and_then(|(zoom, scale)| {
+            let (px, dims) = image.as_ref()?;
+            signature_cursor(px, *dims, zoom, scale)
+        });
+        #[cfg(not(windows))]
+        let cursor = None;
+        s.edit.placement.preview = Some(Preview {
+            tab, page, size, image, rect: Live::new([0.0; 4]), cursor_scale, cursor, centered: false,
+        });
     }
-    if let Some(Preview { image: Some((_, dims)), rect, .. }) = &s.edit.placement.preview {
+    if let Some(Preview { image: Some((_, dims)), rect, cursor, centered, .. }) = &mut s.edit.placement.preview {
         let [x, y, x1, y1] = bounds(size, [pt.x as f64, pt.y as f64], *dims);
-        rect.snap([x, y, x1 - x, y1 - y].map(|v| v as f32 * z));
+        let fits = cursor.is_some() && x == pt.x as f64 - dims[0] / 2.0 && y == pt.y as f64 - dims[1] / 2.0;
+        changed |= std::mem::replace(centered, fits) != fits;
+        if !fits {
+            rect.snap([x, y, x1 - x, y1 - y].map(|v| v as f32 * z));
+        }
     }
     changed
 }
 
 pub(super) fn overlay(s: &App, page: usize) -> Option<El> {
-    let p = s.edit.placement.preview.as_ref().filter(|p| p.page == page && active(s))?;
+    let p = s.edit.placement.preview.as_ref().filter(|p| p.page == page && !p.centered && active(s))?;
     let (px, _) = p.image.as_ref()?;
-    Some(el().key("placement-preview").absolute(0.0, 0.0).live_rect(&p.rect).pixels(px).opacity(0.6))
+    Some(el().key("placement-preview").absolute(0.0, 0.0).live_rect(&p.rect).pixels(px).opacity(OPACITY))
 }

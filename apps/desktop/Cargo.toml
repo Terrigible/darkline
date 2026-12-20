@@ -144,6 +144,7 @@ web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "Url", "Wind
 # (src/recovery.rs), whether a process runs (src/print), and agents' same-user checks and pipe
 # (src/agents).
 [target.'cfg(windows)'.dependencies]
+pic-scale = { version = "0.7.12", default-features = false }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_Storage_Xps", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Com", "Win32_System_Memory", "Win32_System_Threading", "Win32_System_Time", "Win32_UI_Controls", "Win32_UI_Controls_Dialogs"] }
 # The Windows 11 print dialog and its preview (print/windows/modern.rs): WinRT and COM, which
 # windows-sys doesn't have. WinTrust: the app checks the DXC it
