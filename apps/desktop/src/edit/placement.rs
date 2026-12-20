@@ -35,25 +35,38 @@ pub fn cursor(s: &App) -> Cursor {
         .map_or(Cursor::Default, Cursor::Image)
 }
 
+/// Render the original artwork at twice Rune's maximum cursor resolution. A library
+/// thumbnail loses the small type in a stamp before it even reaches the cursor.
 #[cfg(windows)]
-fn placement_cursor(px: &Pixels, dims: [f64; 2], zoom: f32, scale: f32) -> Option<CursorImage> {
-    use pic_scale::{ImageSize, ImageStore, ImageStoreMut, ResamplingFunction, Scaler};
+pub(super) fn preview_height([w, h]: [f32; 2]) -> f32 {
+    (512.0 * h / w.max(h)).round().max(1.0)
+}
 
-    // Rune accepts a 256 px source and scales it to at most 1024 device pixels. Beyond
-    // that the cursor would be smaller than the ink the press places.
-    let [width, height] = dims.map(|v| (v as f32 * zoom * scale).round());
+#[cfg(windows)]
+fn cursor_size([width, height]: [f32; 2], scale: f32) -> Option<(u32, u32, f32)> {
     if width.max(height) > 1024.0 || width.min(height) < 2.0 {
         return None;
     }
+    // Match device pixels exactly so Rune skips its bilinear resize, even for odd sides.
+    if width.max(height) <= 256.0 {
+        return Some((width as u32, height as u32, scale));
+    }
     // Rune rounds the scaled sides but floors the hot spot. Find an even source
     // whose two sides scale to the requested pixels from above, keeping it centred.
-    let (cw, ch, density) = (64..=128).rev().find_map(|half| {
+    (64..=128).rev().find_map(|half| {
         let ratio = half as f32 / width.max(height);
         let [w, h] = [width, height].map(|v| 2.0 * (v * ratio).round());
         let density = (w / width).min(h / height) * (1.0 - 2.0 * f32::EPSILON);
         (w / density < width + 0.5 && h / density < height + 0.5)
             .then_some((w as u32, h as u32, density * scale))
-    })?;
+    })
+}
+
+#[cfg(windows)]
+fn placement_cursor(px: &Pixels, dims: [f64; 2], zoom: f32, scale: f32) -> Option<CursorImage> {
+    use pic_scale::{ImageSize, ImageStore, ImageStoreMut, ResamplingFunction, Scaler};
+
+    let (cw, ch, density) = cursor_size(dims.map(|v| (v as f32 * zoom * scale).round()), scale)?;
     px.with_rgba(|w, h, bytes| {
         let mut rgba = if (w, h) == (cw, ch) {
             bytes.to_vec()
@@ -61,7 +74,7 @@ fn placement_cursor(px: &Pixels, dims: [f64; 2], zoom: f32, scale: f32) -> Optio
             let src = ImageStore::from_slice(bytes, w as usize, h as usize).ok()?;
             let mut data = vec![0; (cw * ch * 4) as usize];
             let mut dst = ImageStoreMut::from_slice(&mut data, cw as usize, ch as usize).ok()?;
-            let plan = Scaler::new(ResamplingFunction::Hermite).plan_rgba_resampling(
+            let plan = Scaler::new(ResamplingFunction::Lanczos3).plan_rgba_resampling(
                 ImageSize::new(w as usize, h as usize), ImageSize::new(cw as usize, ch as usize), true,
             ).ok()?;
             plan.resample(&src, &mut dst).ok()?;

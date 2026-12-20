@@ -279,10 +279,20 @@ pub(super) fn preview(s: &mut App, page: usize, size: reader_core::Size) -> Opti
     let look = look_for(s, &which, page)?;
     // The library resolves page fields against a one-page sample.
     let paged = matches!(&look, Look::Text { template: Some(t), .. } if t.contains("{page}") || t.contains("{pages}"));
-    if !paged
-        && let Some((cells, _)) = &s.edit.sp.cells
-        && let Some(t) = cells.iter().find(|c| c.which == which).and_then(|c| c.thumb.as_ref())
+    let cached = s.edit.sp.cells.as_ref().filter(|_| !paged).and_then(|(cells, _)| {
+        cells.iter().find(|c| c.which == which)?.thumb.as_ref()
+    });
+    #[cfg(windows)]
     {
+        let natural = match cached {
+            Some(t) => t.natural,
+            None => engine::draw(&look).ok()?.size,
+        };
+        if let Some(t) = thumb(&look, super::placement::preview_height(natural), 1.0) {
+            return Some((t.px, dimensions(&look, t.natural, size)));
+        }
+    }
+    if let Some(t) = cached {
         return Some((t.px.clone(), dimensions(&look, t.natural, size)));
     }
     let t = thumb(&look, PICTURE, s.scale.max(1.0))?;

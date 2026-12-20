@@ -592,7 +592,12 @@ pub(super) fn preview(s: &App, size: reader_core::Size) -> Option<(Pixels, [f64;
     #[cfg(feature = "fs")]
     if placing_details(s) { return None; }
     let saved = sg.library.as_ref()?.get(sg.placing?)?;
-    Some((saved.thumb.as_ref()?.0.clone(), dimensions(Some(&saved.sig), size)))
+    let dims = dimensions(Some(&saved.sig), size);
+    #[cfg(windows)]
+    if let Some((px, ..)) = thumb(&saved.sig, super::placement::preview_height(saved.sig.size), 1.0) {
+        return Some((px, dims));
+    }
+    Some((saved.thumb.as_ref()?.0.clone(), dims))
 }
 
 /// Put the signature being placed on page `page`, centred on `pt`, and pick it.
