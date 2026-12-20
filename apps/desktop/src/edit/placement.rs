@@ -20,6 +20,7 @@ struct Preview {
     // A failed thumbnail shouldn't retry on every move. The press can still place it.
     image: Option<(Pixels, [f64; 2])>,
     rect: Live<[f32; 4]>,
+    #[cfg(windows)]
     cursor_scale: Option<(f32, f32)>,
     cursor: Option<CursorImage>,
     centered: bool,
@@ -35,7 +36,7 @@ pub fn cursor(s: &App) -> Cursor {
 }
 
 #[cfg(windows)]
-fn signature_cursor(px: &Pixels, dims: [f64; 2], zoom: f32, scale: f32) -> Option<CursorImage> {
+fn placement_cursor(px: &Pixels, dims: [f64; 2], zoom: f32, scale: f32) -> Option<CursorImage> {
     use pic_scale::{ImageSize, ImageStore, ImageStoreMut, ResamplingFunction, Scaler};
 
     // Rune accepts a 256 px source and scales it to at most 1024 device pixels. Beyond
@@ -106,7 +107,7 @@ fn target(s: &App) -> Option<(u64, usize, Size, Point, f32)> {
     l.page_rect(page).contains(world).then(|| (tab.id, page, l.sizes[page], pt, l.zoom))
 }
 
-/// Windows moves the signature itself while it fits around the pointer. At page edges
+/// Windows moves the signature or stamp while it fits around the pointer. At page edges
 /// the preview has to stop at the paper even as the pointer keeps moving.
 pub fn poll(s: &mut App) -> bool {
     if !active(s) {
@@ -115,30 +116,30 @@ pub fn poll(s: &mut App) -> bool {
     let Some((tab, page, size, pt, z)) = target(s) else {
         return s.edit.placement.preview.take().is_some();
     };
-    let cursor_scale = (cfg!(windows) && sign::placing(s)).then_some((z, s.scale));
-    let mut changed = s.edit.placement.preview.as_ref().is_none_or(|p| {
-        (p.tab, p.page, p.size, p.cursor_scale) != (tab, page, size, cursor_scale)
-    });
+    let mut changed = s.edit.placement.preview.as_ref().is_none_or(|p| (p.tab, p.page, p.size) != (tab, page, size));
     if changed {
         // A custom stamp can include the page number, changing both its words and its width.
         let image = if sign::placing(s) { sign::preview(s, size) } else { stamping::preview(s, page, size) };
-        #[cfg(windows)]
-        let cursor = cursor_scale.and_then(|(zoom, scale)| {
-            let (px, dims) = image.as_ref()?;
-            signature_cursor(px, *dims, zoom, scale)
-        });
-        #[cfg(not(windows))]
-        let cursor = None;
         s.edit.placement.preview = Some(Preview {
-            tab, page, size, image, rect: Live::new([0.0; 4]), cursor_scale, cursor, centered: false,
+            tab, page, size, image, rect: Live::new([0.0; 4]), cursor: None, centered: false,
+            #[cfg(windows)]
+            cursor_scale: None,
         });
     }
-    if let Some(Preview { image: Some((_, dims)), rect, cursor, centered, .. }) = &mut s.edit.placement.preview {
+    let Some(p) = &mut s.edit.placement.preview else { return changed };
+    if let Some((_px, dims)) = &p.image {
+        // Zoom changes the cursor size without having to render page fields again.
+        #[cfg(windows)]
+        if p.cursor_scale != Some((z, s.scale)) {
+            p.cursor_scale = Some((z, s.scale));
+            p.cursor = placement_cursor(_px, *dims, z, s.scale);
+            changed = true;
+        }
         let [x, y, x1, y1] = bounds(size, [pt.x as f64, pt.y as f64], *dims);
-        let fits = cursor.is_some() && x == pt.x as f64 - dims[0] / 2.0 && y == pt.y as f64 - dims[1] / 2.0;
-        changed |= std::mem::replace(centered, fits) != fits;
+        let fits = p.cursor.is_some() && x == pt.x as f64 - dims[0] / 2.0 && y == pt.y as f64 - dims[1] / 2.0;
+        changed |= std::mem::replace(&mut p.centered, fits) != fits;
         if !fits {
-            rect.snap([x, y, x1 - x, y1 - y].map(|v| v as f32 * z));
+            p.rect.snap([x, y, x1 - x, y1 - y].map(|v| v as f32 * z));
         }
     }
     changed
