@@ -764,8 +764,10 @@ pub fn pane(app: &App, k: &Kit, dark: bool, side: Option<usize>) -> El {
     notes.extend(crate::print::pill(app));
     notes.extend(crate::edit::picture::pill(app));
     notes.extend(crate::edit::crop::pill(app));
-    notes.extend(crate::edit::sign::hint(app));
-    notes.extend(crate::edit::stamping::hint(app));
+    if crate::edit::placement::show_hint(app) {
+        notes.extend(crate::edit::sign::hint(app));
+        notes.extend(crate::edit::stamping::hint(app));
+    }
     notes.extend(crate::edit::text_edit::hint(app));
     notes.extend(crate::nav::pill(app));
     notes.extend(crate::compare::pill(app));

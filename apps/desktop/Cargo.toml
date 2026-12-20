@@ -139,7 +139,11 @@ js-sys = "0.3"
 rune = { git = "https://github.com/anomalyco/rune", rev = "d525746df3cf35fdf6750bd2aba2d673360559ea", default-features = false, features = ["web-browser", "web-video"] }
 # The document's own bytes as one Blob the element streams from (media/web_source.rs), and the
 # object URL that owns them until a frame after the clip leaves the tree.
-web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "Url", "Window", "Headers", "Request", "RequestInit", "RequestMode", "RequestCredentials", "RequestRedirect", "Response", "css", "MediaQueryList"] }
+web-sys = { version = "0.3", features = [
+    "Blob", "BlobPropertyBag", "Url", "Window", "Headers", "Request", "RequestInit", "RequestMode",
+    "RequestCredentials", "RequestRedirect", "Response", "css", "MediaQueryList", "Document", "HtmlElement",
+    "HtmlCanvasElement", "CanvasRenderingContext2d", "ImageData", "CssStyleDeclaration",
+] }
 
 # Windows system calls, local time for the "Saved 14:32" receipt
 # (src/recovery.rs), whether a process runs (src/print), and agents' same-user checks and pipe

@@ -7,6 +7,9 @@ use rune::{Cursor, CursorImage, El, Live, Pixels, Tx, el};
 
 const OPACITY: f32 = 0.6;
 
+#[cfg(target_arch = "wasm32")]
+mod web;
+
 #[derive(Default)]
 pub(crate) struct State {
     pointer: Option<Point>,
@@ -23,10 +26,17 @@ struct Preview {
     cursor_scale: Option<(f32, f32)>,
     cursor: Option<CursorImage>,
     centered: bool,
+    over_hint: bool,
+    #[cfg(target_arch = "wasm32")]
+    layer: Option<web::Layer>,
 }
 
 pub fn active(s: &App) -> bool {
     sign::placing(s) || stamping::placing(s)
+}
+
+pub fn show_hint(s: &App) -> bool {
+    !cfg!(target_arch = "wasm32") || !active(s) || s.edit.placement.preview.as_ref().is_none_or(|p| !p.over_hint)
 }
 
 pub fn cursor(s: &App) -> Cursor {
@@ -148,9 +158,13 @@ pub fn poll(s: &mut App) -> bool {
         let image = if sign::placing(s) { sign::preview(s, size) } else { stamping::preview(s, page, size) };
         s.edit.placement.preview = Some(Preview {
             tab, page, size, image, rect: Live::new([0.0; 4]), cursor: None, centered: false,
-            cursor_scale: None,
+            cursor_scale: None, over_hint: false,
+            #[cfg(target_arch = "wasm32")]
+            layer: None,
         });
     }
+    #[cfg(target_arch = "wasm32")]
+    let viewport = web::viewport(s);
     let Some(p) = &mut s.edit.placement.preview else { return changed };
     if let Some((px, dims)) = &p.image {
         // Rune builds NSCursor images at 2x even on a 1x screen.
@@ -170,6 +184,25 @@ pub fn poll(s: &mut App) -> bool {
             at.x >= w && at.x + w <= s.viewport[0] && at.y >= h && at.y + h <= s.viewport[1]
         });
         changed |= std::mem::replace(&mut p.centered, fits) != fits;
+        #[cfg(target_arch = "wasm32")]
+        if let Some(at) = s.edit.placement.pointer {
+            let left = at.x + (x as f32 - pt.x) * z;
+            let top = at.y + (y as f32 - pt.y) * z;
+            let [w, h] = dims.map(|v| v as f32 * z);
+            // Both browser layers draw above the viewer. Make room for the artwork
+            // in the bottom hint row (24 pt high, inset by 12 pt).
+            let over_hint = top + h >= s.viewport[1] - 36.0;
+            changed |= std::mem::replace(&mut p.over_hint, over_hint) != over_hint;
+            if fits {
+                p.layer = None;
+            } else if changed && p.layer.is_none() {
+                p.layer = web::Layer::new(px);
+            }
+            if let Some(layer) = &mut p.layer {
+                layer.place(viewport, [left, top], [w, h]);
+                return changed;
+            }
+        }
         if !fits {
             p.rect.snap([x, y, x1 - x, y1 - y].map(|v| v as f32 * z));
         }
@@ -179,6 +212,10 @@ pub fn poll(s: &mut App) -> bool {
 
 pub(super) fn overlay(s: &App, page: usize) -> Option<El> {
     let p = s.edit.placement.preview.as_ref().filter(|p| p.page == page && !p.centered && active(s))?;
+    #[cfg(target_arch = "wasm32")]
+    if p.layer.is_some() {
+        return None;
+    }
     let (px, _) = p.image.as_ref()?;
     Some(el().key("placement-preview").absolute(0.0, 0.0).live_rect(&p.rect).pixels(px).opacity(OPACITY))
 }
