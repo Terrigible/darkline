@@ -1634,6 +1634,10 @@ impl App {
 
     /// A pinch step about `p` (view points): only the live camera moves.
     pub fn pinch(&mut self, delta: f32, p: [f32; 2]) {
+        // Rune's last hover can predate a direct move. Keep the same pivot
+        // for every wheel step, even when pinching hides the preview.
+        #[cfg(target_arch = "wasm32")]
+        let p = crate::edit::placement::direct_pointer(self).map_or(p, |at| [at.x, at.y]);
         let (viewport, scale) = (self.viewport, self.scale);
         let Some(tab) = self.tab_mut() else { return };
         if tab.view.layout.is_empty() {

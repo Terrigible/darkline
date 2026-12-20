@@ -142,7 +142,7 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "d525746df3cf35fdf6750
 web-sys = { version = "0.3", features = [
     "Blob", "BlobPropertyBag", "Url", "Window", "Headers", "Request", "RequestInit", "RequestMode",
     "RequestCredentials", "RequestRedirect", "Response", "css", "MediaQueryList", "Document", "HtmlElement",
-    "HtmlCanvasElement", "CanvasRenderingContext2d", "ImageData", "CssStyleDeclaration",
+    "HtmlCanvasElement", "CanvasRenderingContext2d", "ImageData", "CssStyleDeclaration", "PointerEvent",
 ] }
 
 # Windows system calls, local time for the "Saved 14:32" receipt
