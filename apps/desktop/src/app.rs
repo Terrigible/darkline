@@ -857,6 +857,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     changed |= settle(s, tx);
     // The other pane of a split, the same.
     changed |= crate::split::poll(s, tx);
+    changed |= crate::edit::placement::poll(s);
     changed |= crate::compare::poll(s, tx);
     crate::edit::bookmarks::reveal_active(s, tx);
     if s.landed.swap(false, Ordering::AcqRel) {

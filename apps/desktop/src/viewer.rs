@@ -933,6 +933,9 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
                     }
                     crate::nav::hover(s, p, tx);
                 }
+                if focused && !p.pressing {
+                    crate::edit::placement::hover(s, Some(Point::new(p.x, p.y)), tx);
+                }
                 if lens_moved {
                     tx.live_only = false;
                 }
@@ -940,6 +943,9 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
         })
         .on_hover_change(move |s: &mut App, inside: bool, tx: &mut rune::Tx| {
             crate::split::route(s, side, |s| bar_region(s, 1, inside, tx));
+            if focused && !inside {
+                crate::edit::placement::hover(s, None, tx);
+            }
         });
     let Some((tab, v)) = shown else {
         return body.child(crate::start::view(app, k, None));
@@ -960,6 +966,7 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
         _ if v.bar_press.is_some() || v.bar_hover.is_some() => Cursor::Default,
         _ if !focused => if v.nav.over_link.is_some() && app.space.is_none() && !crate::snapshot::active(app) { Cursor::Pointer } else { Cursor::Text },
         _ if app.panning.is_some() => Cursor::Grabbing,
+        _ if crate::edit::placement::active(app) => Cursor::Default,
         _ if v.nav.over_link.is_some() && app.space.is_none() && !crate::snapshot::active(app) && snap_cursor.is_none() && crop_cursor.is_none() => Cursor::Pointer,
         _ if crate::media::hovering(app) && app.space.is_none() && snap_cursor.is_none() && crate::edit::markup::cursor(app).is_none() => Cursor::Pointer,
         _ => snap_cursor.or(crop_cursor).or_else(|| crate::edit::markup::cursor(app)).unwrap_or(if app.space.is_some() { Cursor::Grab } else { Cursor::Text }),

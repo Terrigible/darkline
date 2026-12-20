@@ -294,7 +294,7 @@ impl Layer {
             TextSelection => tab.is_some_and(|t| t.view.selection.is_some()),
             Snapshot => s.snapshot.on,
             Crop => s.edit.cr.on,
-            Sign => crate::edit::sign::placing(s) || crate::edit::stamping::placing(s),
+            Sign => crate::edit::placement::active(s),
             Markup => crate::edit::markup::armed(s),
             SplitChooser => crate::split::choosing(s),
             Scan => crate::scan::shown(s),
@@ -483,6 +483,9 @@ fn run(s: &mut App, ev: &KeyEvent, tx: &mut Tx, phase: Phase) -> bool {
     let found = stack.iter().enumerate().find_map(|(i, &layer)| {
         let page = !layer.has_part();
         let hears = match phase {
+            // Closing the library restores focus to its trigger. Give the placement shortcut
+            // first refusal there, or Return opens the library again.
+            Phase::First if layer == Layer::Sign && (tx.focus_within("stamps-arrow") || tx.focus_within("tool-stamps")) => true,
             // A part of the window's: with focus in it. The page's: what has modifiers.
             Phase::First => if page { !bare } else { layer.reaches(s, tx) },
             // The control passed it on: the page's keys without modifiers.

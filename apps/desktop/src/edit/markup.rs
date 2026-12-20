@@ -112,7 +112,7 @@ pub struct State {
     size_open: bool,
     /// What the pointer is over with nothing armed, for its cursor.
     hover: Hover,
-    /// A note or text box was just placed: the rest of its press, to the release, is its own. As
+    /// A note, text box, signature or stamp was placed: the rest of its press is its own. As
     /// a text selection, its release picked what was under it, nothing after a drag, and let go
     /// of the new one: its editor went unseen and its text was lost (an empty box saved).
     placing: bool,
@@ -223,6 +223,7 @@ pub fn set_tool(s: &mut App, t: Tool) {
     s.edit.te.note = None;
     super::sign::reset(s);
     super::stamping::reset(s);
+    s.edit.placement = Default::default();
     s.edit.mk.tool = t;
     s.edit.mk.picked = None;
     (s.edit.mk.color_open, s.edit.mk.ink_open, s.edit.mk.fill_open, s.edit.mk.size_open) = (false, false, false, false);
@@ -241,7 +242,7 @@ pub fn set_tool(s: &mut App, t: Tool) {
 /// Whether a press on the pages goes to a tool (armed, or a signature or stamp waiting to be
 /// placed) rather than to links and form fields.
 pub fn busy(s: &App) -> bool {
-    !(s.edit.mk.tool == Tool::Select || s.edit.mk.tool.marks()) || super::sign::placing(s) || super::stamping::placing(s)
+    !(s.edit.mk.tool == Tool::Select || s.edit.mk.tool.marks()) || super::placement::active(s)
 }
 
 // ---- Acting ----
@@ -616,7 +617,11 @@ pub fn on_drag(s: &mut App, d: &mut Drag, alt: bool) -> bool {
     // The editor opens for a tool, or a press on an annotation (found in the shown document's
     // listing, `hit`): opening it reads the file again, 17–49 ms on a 756- to 1,310-page document,
     // which a press that only selects text shouldn't pay. A save closes it.
-    let under = tab.view.layout.to_page(Point::new(tab.view.scroll[0] + d.x, tab.view.scroll[1] + d.y)).0;
+    let world = Point::new(tab.view.scroll[0] + d.x, tab.view.scroll[1] + d.y);
+    let under = tab.view.layout.page_at_point(world);
+    if super::placement::active(s) && !tab.view.layout.page_rect(under).contains(world) {
+        return true;
+    }
     if d.phase == Phase::Down && tab.edit.editor.is_none() {
         if !busy(s) && page_point(s, under, d).and_then(|pt| hit(s, under, pt)).is_none() {
             return false;
@@ -625,7 +630,7 @@ pub fn on_drag(s: &mut App, d: &mut Drag, alt: bool) -> bool {
             return false;
         }
     }
-    // The rest of the press that placed a note or text box (`State::placing`).
+    // Consume the rest of a placement press (`State::placing`).
     if std::mem::take(&mut s.edit.mk.placing) && d.phase != Phase::Down {
         s.edit.mk.placing = d.phase == Phase::Move;
         return true;
@@ -637,7 +642,12 @@ pub fn on_drag(s: &mut App, d: &mut Drag, alt: bool) -> bool {
         _ => under,
     };
     let Some(pt) = page_point(s, page, d) else { return false };
+    let placing = super::placement::active(s);
     if super::stamping::on_drag(s, page, pt, d) || super::sign::on_drag(s, page, pt, d) || super::picture::on_drag(s, page, pt, d) {
+        if placing {
+            s.edit.mk.placing = true;
+            s.edit.placement = Default::default();
+        }
         return true;
     }
     let tool = s.edit.mk.tool;
@@ -828,9 +838,12 @@ pub fn on_drag(s: &mut App, d: &mut Drag, alt: bool) -> bool {
     }
 }
 
-/// The pointer over the pages: a crosshair while a tool puts something down.
+/// The pointer over the pages: an arrow with a placement preview, a crosshair for drawing.
 pub fn cursor(s: &App) -> Option<Cursor> {
-    if let Some(c) = super::stamping::cursor(s).or_else(|| super::sign::cursor(s)) {
+    if super::placement::active(s) {
+        return Some(Cursor::Default);
+    }
+    if let Some(c) = super::stamping::cursor(s) {
         return Some(c);
     }
     let mk = &s.edit.mk;
@@ -1465,7 +1478,7 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
     // What an agent is working on, over everything on the page but the strips.
     e = crate::agents::view::pointers(s, i, z, paper, e);
     e = crate::reading::view::page_mark(s, i, z, k, e);
-    e
+    e.children(super::placement::overlay(s, i))
 }
 
 /// Scrolls the selection's last line into view, as a form field's is, and gives the window point
@@ -1507,6 +1520,7 @@ pub fn pressed(s: &App, id: &str) -> bool {
         "redact" => t == Tool::Redact,
         "edit-text" => t == Tool::Text,
         "sign" => super::sign::placing(s),
+        "stamps" => super::stamping::placing(s),
         _ => false,
     }
 }

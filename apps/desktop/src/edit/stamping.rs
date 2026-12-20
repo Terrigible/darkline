@@ -47,8 +47,11 @@ const COLORS: [Ink; 5] = [(engine::GREEN, t::colour_green), (engine::RED, t::col
 /// The New Stamp dialog's width inside its margins.
 const BODY_W: f32 = 400.0;
 
-/// Pixels and their size in points.
-type Thumb = (Pixels, f32, f32);
+struct Thumb {
+    px: Pixels,
+    size: [f32; 2],
+    natural: [f32; 2],
+}
 
 /// A stamp in the library: a standard one, or one of the person's own (its id).
 #[derive(Clone, Debug, PartialEq)]
@@ -189,16 +192,17 @@ fn fill(s: &App, st: Option<Standard>, page: usize, pages: usize) -> Fill {
 }
 
 fn thumb(look: &Look, height: f32, scale: f32) -> Option<Thumb> {
-    let (w, h, data) = engine::render(look, (height * scale).round().max(1.0) as u32).ok()?;
+    let (natural, b) = engine::preview(look, (height * scale).round().max(1.0) as u32).ok()?;
     let px = Pixels::new();
-    px.set(w, h, data);
-    Some((px, w as f32 / scale, h as f32 / scale))
+    px.set(b.width, b.height, b.data);
+    Some(Thumb { px, size: [b.width as f32 / scale, b.height as f32 / scale], natural })
 }
 
 /// `t`'s size scaled down (never up) to fit `max`.
 fn fit(t: &Thumb, max: [f32; 2]) -> [f32; 2] {
-    let k = (max[0] / t.1).min(max[1] / t.2).min(1.0);
-    [t.1 * k, t.2 * k]
+    let [w, h] = t.size;
+    let k = (max[0] / w).min(max[1] / h).min(1.0);
+    [w * k, h * k]
 }
 
 /// The popover's cells, drawn again for a new language, day or name, or a changed library.
@@ -246,10 +250,8 @@ fn say(s: &mut App, what: String) {
 // ---- Placing ----
 
 fn start_placing(s: &mut App, which: Which) {
-    s.edit.sp.menu_open = false;
-    super::sign::reset(s);
+    markup::set_tool(s, Tool::Select);
     s.edit.sp.placing = Some(which);
-    s.edit.mk.picked = None;
 }
 
 /// Stamp `which` as placed on page `page`: its look, filled in.
@@ -265,6 +267,28 @@ fn look_for(s: &mut App, which: &Which, page: usize) -> Option<Look> {
     }
 }
 
+fn dimensions(look: &Look, drawn: [f32; 2], size: reader_core::Size) -> [f64; 2] {
+    let aspect = drawn[1] as f64 / (drawn[0] as f64).max(1e-3);
+    let most = if matches!(look, Look::Image { .. }) { MAX_IMAGE_W } else { MAX_W };
+    let w = (drawn[0] as f64).min(most).min(size.w as f64 * 0.9).min(size.h as f64 * 0.9 / aspect);
+    [w, w * aspect]
+}
+
+pub(super) fn preview(s: &mut App, page: usize, size: reader_core::Size) -> Option<(Pixels, [f64; 2])> {
+    let which = s.edit.sp.placing.clone()?;
+    let look = look_for(s, &which, page)?;
+    // The library resolves page fields against a one-page sample.
+    let paged = matches!(&look, Look::Text { template: Some(t), .. } if t.contains("{page}") || t.contains("{pages}"));
+    if !paged
+        && let Some((cells, _)) = &s.edit.sp.cells
+        && let Some(t) = cells.iter().find(|c| c.which == which).and_then(|c| c.thumb.as_ref())
+    {
+        return Some((t.px.clone(), dimensions(&look, t.natural, size)));
+    }
+    let t = thumb(&look, PICTURE, s.scale.max(1.0))?;
+    Some((t.px, dimensions(&look, t.natural, size)))
+}
+
 /// Put the stamp being placed on page `page`, centred on `pt` (kept on the page), and pick it.
 fn place(s: &mut App, page: usize, pt: [f64; 2]) {
     let Some(which) = s.edit.sp.placing.take() else { return };
@@ -277,15 +301,11 @@ fn place(s: &mut App, page: usize, pt: [f64; 2]) {
             return;
         }
     };
-    let (pw, ph) = (size.w as f64, size.h as f64);
-    let aspect = drawn[1] as f64 / (drawn[0] as f64).max(1e-3);
-    let most = if matches!(look, Look::Image { .. }) { MAX_IMAGE_W } else { MAX_W };
-    let w = (drawn[0] as f64).min(most).min(pw * 0.9).min(ph * 0.9 / aspect);
-    let h = w * aspect;
-    let cx = pt[0].clamp(w / 2.0, (pw - w / 2.0).max(w / 2.0));
-    let cy = pt[1].clamp(h / 2.0, (ph - h / 2.0).max(h / 2.0));
+    let [w, h] = dimensions(&look, drawn, size);
+    let [x, y, ..] = super::placement::bounds(size, pt, [w, h]);
+    let center = [x + w / 2.0, y + h / 2.0];
     let (id, date) = annots::stamp();
-    if let Some(OpResult::Annot(r)) = super::apply(s, Op::AddStamp { page, center: [cx, cy], width: w, angle: 0.0, look, author: name(s), id, date }) {
+    if let Some(OpResult::Annot(r)) = super::apply(s, Op::AddStamp { page, center, width: w, angle: 0.0, look, author: name(s), id, date }) {
         s.edit.mk.tool = Tool::Select;
         s.edit.mk.picked = Some((page, r));
     }
@@ -485,7 +505,7 @@ pub fn cursor(s: &App) -> Option<Cursor> {
     if s.edit.sp.turn.is_some() {
         return Some(Cursor::Grabbing);
     }
-    s.edit.sp.placing.as_ref().map(|_| Cursor::Crosshair)
+    None
 }
 
 /// The library or the opacity slider is open (its Esc is the popover's).
@@ -654,7 +674,7 @@ fn cell(c: &Cell, i: usize, count: usize, k: &Kit) -> El {
         });
     if let Some(t) = &c.thumb {
         let [w, h] = fit(t, [CELL[0] - 12.0, CELL[1] - 10.0]);
-        b = b.child(el().size(w, h).pixels(&t.0));
+        b = b.child(el().size(w, h).pixels(&t.px));
     }
     b
 }
@@ -918,7 +938,7 @@ fn create_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
     preview = match &c.preview {
         Some(p) => {
             let [w, h] = fit(p, [BODY_W - 24.0, 72.0]);
-            preview.child(el().size(w, h).pixels(&p.0))
+            preview.child(el().size(w, h).pixels(&p.px))
         }
         None => preview.child(text(if c.mode == 0 { t::stamps_words_empty() } else { t::stamps_image_empty() }).font(k.ty.small).color(k.c.text_muted)),
     };

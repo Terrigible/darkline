@@ -19,6 +19,7 @@ pub mod page_commands;
 pub mod pages;
 pub mod pdfa;
 pub mod picture;
+pub(crate) mod placement;
 pub mod redact;
 pub mod replace;
 pub mod sign;
@@ -209,6 +210,7 @@ pub struct Edit {
     pub sg: sign::State,
     /// Stamps (the Stamp tool): the library, one being made, placed or turned.
     pub sp: stamping::State,
+    pub(crate) placement: placement::State,
     /// A line of text being edited.
     pub te: text_edit::State,
     /// A text box being typed in.

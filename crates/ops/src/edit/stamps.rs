@@ -740,6 +740,13 @@ pub fn set_opacity(d: &mut EditDoc, page: usize, annot: Ref, opacity: f64, date:
 /// `look` drawn on its own, `height` pixels tall (RGBA, transparent around it): the library's
 /// pictures and what placing shows.
 pub fn render(look: &Look, height: u32) -> Result<(u32, u32, Vec<u8>)> {
+    let (_, b) = preview(look, height)?;
+    Ok((b.width, b.height, b.data))
+}
+
+/// Keep the unrounded size in points alongside the pixels. Placement can then use the
+/// library's picture without laying out words or decoding an image again on pointer entry.
+pub fn preview(look: &Look, height: u32) -> Result<([f32; 2], reader_core::Bitmap)> {
     let drawn = draw(look)?;
     let (w, h) = (drawn.size[0] as f64, drawn.size[1] as f64);
     let objs = [
@@ -765,7 +772,7 @@ pub fn render(look: &Look, height: u32) -> Result<(u32, u32, Vec<u8>)> {
     let mut req = reader_core::RenderRequest::page(0, height as f32 / h as f32);
     req.background = [0, 0, 0, 0];
     let b = doc.render(&req, &reader_core::CancelToken::new())?;
-    Ok((b.width, b.height, b.data))
+    Ok((drawn.size, b))
 }
 
 // ---- Making image stamps ----

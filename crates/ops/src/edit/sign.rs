@@ -480,6 +480,11 @@ pub fn set_rect(d: &mut EditDoc, page: usize, annot: Ref, rect: [f64; 4], date: 
 
 /// `sig` drawn on its own, `height` pixels tall (RGBA, on white): what it looks like placed.
 pub fn render(sig: &Signature, height: u32) -> Result<(u32, u32, Vec<u8>)> {
+    render_on(sig, height, [255; 4])
+}
+
+/// Use transparent paper for an impression over a page, so the line underneath stays visible.
+pub fn render_on(sig: &Signature, height: u32, background: [u8; 4]) -> Result<(u32, u32, Vec<u8>)> {
     let (w, h) = (sig.size[0] as f64, sig.size[1] as f64);
     let objs = [
         "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
@@ -501,6 +506,8 @@ pub fn render(sig: &Signature, height: u32) -> Result<(u32, u32, Vec<u8>)> {
     let mut d = super::open(std::sync::Arc::new(crate::Bytes::Owned(out)), None, None)?;
     add(&mut d, 0, [0.0, 0.0, w, h], sig, "preview", "D:20260101000000Z")?;
     let doc = reader_core::Document::from_bytes(d.to_bytes(&Default::default())?, None)?;
-    let b = doc.render(&reader_core::RenderRequest::page(0, height as f32 / h as f32), &reader_core::CancelToken::new())?;
+    let mut req = reader_core::RenderRequest::page(0, height as f32 / h as f32);
+    req.background = background;
+    let b = doc.render(&req, &reader_core::CancelToken::new())?;
     Ok((b.width, b.height, b.data))
 }

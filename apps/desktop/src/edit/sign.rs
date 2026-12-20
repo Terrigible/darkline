@@ -175,7 +175,7 @@ pub fn ink_rgb(i: usize) -> [f32; 3] {
 }
 
 fn thumb(sig: &Signature, height: f32, scale: f32) -> Option<Thumb> {
-    let (w, h, data) = engine::render(sig, (height * scale).round() as u32).ok()?;
+    let (w, h, data) = engine::render_on(sig, (height * scale).round() as u32, [0; 4]).ok()?;
     let px = Pixels::new();
     px.set(w, h, data);
     Some((px, w as f32 / scale, h as f32 / scale))
@@ -577,10 +577,22 @@ fn start_placing(s: &mut App, i: usize) {
         s.edit.sg.cert.placed = None;
         return;
     }
-    s.edit.sg.menu_open = false;
+    super::markup::set_tool(s, Tool::Select);
     s.edit.sg.placing = Some(i);
-    s.edit.sg.plugin_placement = None;
-    s.edit.mk.picked = None;
+}
+
+fn dimensions(artwork: Option<&Signature>, size: reader_core::Size) -> [f64; 2] {
+    let aspect = artwork.map_or(1.0, |sig| sig.size[0] as f64 / sig.size[1].max(1e-3) as f64);
+    let h = HEIGHT.min(size.h as f64).min(MAX_W.min(size.w as f64) / aspect);
+    [h * aspect, h]
+}
+
+pub(super) fn preview(s: &App, size: reader_core::Size) -> Option<(Pixels, [f64; 2])> {
+    let sg = &s.edit.sg;
+    #[cfg(feature = "fs")]
+    if placing_details(s) { return None; }
+    let saved = sg.library.as_ref()?.get(sg.placing?)?;
+    Some((saved.thumb.as_ref()?.0.clone(), dimensions(Some(&saved.sig), size)))
 }
 
 /// Put the signature being placed on page `page`, centred on `pt`, and pick it.
@@ -595,29 +607,24 @@ fn place(s: &mut App, page: usize, pt: [f64; 2]) {
     }
     let artwork = placing.and_then(|i| s.edit.sg.library.as_ref()?.get(i)).map(|x| x.sig.clone());
     let Some(size) = s.tab().and_then(|t| t.view.layout.sizes.get(page).copied()) else { return };
-    let aspect = artwork.as_ref().map_or(1.0, |sig| sig.size[0] as f64 / sig.size[1].max(1e-3) as f64);
-    let (mut w, mut h) = (HEIGHT * aspect, HEIGHT);
-    if w > MAX_W {
-        (w, h) = (MAX_W, MAX_W / aspect);
-    }
+    let dims = dimensions(artwork.as_ref(), size);
+    #[cfg(feature = "fs")]
+    let dims = if placing_details(s) {
+        let w = if artwork.is_some() { 264.0 } else { 160.0 };
+        let scale = (size.w as f64 / w).min(size.h as f64 / 60.0).min(1.0);
+        [w * scale, 60.0 * scale]
+    } else {
+        dims
+    };
+    let rect = super::placement::bounds(size, pt, dims);
     #[cfg(feature = "fs")]
     if s.edit.sg.cert.placing {
-        if s.edit.sg.cert.show_details {
-            (w, h) = (if artwork.is_some() { 264.0 } else { 160.0 }, 60.0);
-        }
-        let scale = (size.w as f64 / w).min(size.h as f64 / h).min(1.0);
-        (w, h) = (w * scale, h * scale);
-    }
-    let x = (pt[0] - w / 2.0).clamp(0.0, (size.w as f64 - w).max(0.0));
-    let y = (pt[1] - h / 2.0).clamp(0.0, (size.h as f64 - h).max(0.0));
-    #[cfg(feature = "fs")]
-    if s.edit.sg.cert.placing {
-        certificate::placed(s, page, [x, y, x + w, y + h]);
+        certificate::placed(s, page, rect);
         return;
     }
     let Some(sig) = artwork else { return };
     let (id, date) = annots::stamp();
-    if let Some(OpResult::Annot(r)) = super::apply(s, Op::AddSignature { page, rect: [x, y, x + w, y + h], sig, id, date }) {
+    if let Some(OpResult::Annot(r)) = super::apply(s, Op::AddSignature { page, rect, sig, id, date }) {
         s.edit.mk.tool = Tool::Select;
         s.edit.mk.picked = Some((page, r));
     }
@@ -760,8 +767,10 @@ pub fn frames(subtype: &str) -> bool {
     subtype == "Stamp"
 }
 
-pub fn cursor(s: &App) -> Option<Cursor> {
-    placing(s).then_some(Cursor::Crosshair)
+// A certificate with signer details has a different footprint from the artwork alone.
+#[cfg(feature = "fs")]
+pub(super) fn placing_details(s: &App) -> bool {
+    s.edit.sg.cert.placing && s.edit.sg.cert.show_details
 }
 
 /// The signatures' menu is open (its Esc is the menu's).

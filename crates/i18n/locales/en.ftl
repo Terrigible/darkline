@@ -947,7 +947,7 @@ sign-help = Sign
 # The Sign popover, as the screen reader names it: the saved signatures.
 sign-signatures = Signatures
 # Hint while placing a signature.
-sign-click-where = Click where the signature goes
+sign-click-where = Click to place · Esc to cancel
 # A saved signature, as the screen reader names it.
 sign-signature-n = Signature { $n }
 # Its tooltip.
@@ -1051,7 +1051,7 @@ stamps-mine = Mine
 # The popover's last button.
 stamps-new = New stamp…
 # The pill over the pages while a stamp waits to be placed.
-stamps-click-where = Click where the stamp goes, or press Return for the middle of the page
+stamps-click-where = Click to place · Return to center · Esc to cancel
 # A placed stamp as the screen reader names it; $words are its words or its name.
 stamps-named = Stamp: { $words }
 # A library cell's tooltip.
