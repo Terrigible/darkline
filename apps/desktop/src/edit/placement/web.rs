@@ -1,11 +1,25 @@
 //! Keep the document canvas still while a large impression follows the pointer.
 
-use super::{App, OPACITY, Pixels, Point};
+use super::{App, OPACITY, Pixels, Point, Size, bounds};
 use crate::split;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use wasm_bindgen::{Clamped, JsCast, closure::Closure};
 use web_sys::{CanvasRenderingContext2d, CssStyleDeclaration, HtmlCanvasElement, HtmlElement, ImageData, PointerEvent};
+
+pub(super) fn cursor_size([width, height]: [f32; 2], scale: f32) -> Option<(u32, u32, f32)> {
+    // The 128 px browser limit applies to the CSS size. Rune's image-set can
+    // supply twice as many pixels without changing the impression's footprint.
+    if width.max(height) > 128.0 || width.min(height) < 2.0 {
+        return None;
+    }
+    let mouse = web_sys::window()?.match_media("(hover: hover) and (pointer: fine)").ok()??;
+    if !mouse.matches() || !web_sys::css::supports_with_value("cursor", "image-set(url(blob:cursor) 2x) 0 0, auto").ok()? {
+        return None;
+    }
+    let density = if scale > 1.0 { 2.0 } else { 1.0 };
+    Some((width.round() as u32 * density as u32, height.round() as u32 * density as u32, density))
+}
 
 pub(super) fn viewport(s: &App) -> [f32; 4] {
     let [mut x, mut y] = s.canvas_at;
@@ -76,7 +90,7 @@ struct Region {
     origin: [f32; 2],
     bounds: [f32; 4],
     paper: [f32; 4],
-    half: [f32; 2],
+    size: [f64; 2],
     style: Option<CssStyleDeclaration>,
     last: Option<[f32; 2]>,
 }
@@ -90,11 +104,9 @@ impl Region {
     fn place(&mut self, p: Point) {
         let Some(style) = &self.style else { return };
         let [left, top, width, height] = self.paper;
-        let [hw, hh] = self.half;
-        let position = [
-            (p.x - hw).clamp(left, left + (width - 2.0 * hw).max(0.0)),
-            (p.y - hh).clamp(top, top + (height - 2.0 * hh).max(0.0)),
-        ];
+        let pt = [(p.x - left) as f64, (p.y - top) as f64];
+        let [x, y, ..] = bounds(Size::new(width, height), pt, self.size);
+        let position = [left + x as f32, top + y as f32];
         // The pointer can keep moving after the impression stops at the edge.
         if self.last != Some(position) {
             translate(style, position);
@@ -107,18 +119,15 @@ pub(super) struct Motion {
     canvas: HtmlCanvasElement,
     listener: Closure<dyn FnMut(PointerEvent)>,
     region: Rc<RefCell<Option<Region>>>,
-    pointer: Rc<Cell<Option<Point>>>,
 }
 
 impl Motion {
-    pub(super) fn new() -> Option<Self> {
+    pub(super) fn new(pointer: Rc<Cell<Option<Point>>>) -> Option<Self> {
         let doc = web_sys::window()?.document()?;
         let canvas = doc.query_selector("canvas[data-rune-canvas]").ok()??.dyn_into::<HtmlCanvasElement>().ok()?;
         let region = Rc::new(RefCell::new(None::<Region>));
-        let pointer = Rc::new(Cell::new(None));
         let listener = Closure::new({
             let region = region.clone();
-            let pointer = pointer.clone();
             move |e: PointerEvent| {
                 let mut current = region.borrow_mut();
                 let Some(area) = current.as_mut() else { return };
@@ -135,15 +144,7 @@ impl Motion {
             }
         });
         canvas.add_event_listener_with_callback_and_bool("pointermove", listener.as_ref().unchecked_ref(), true).ok()?;
-        Some(Self { canvas, listener, region, pointer })
-    }
-
-    pub(super) fn pointer(&self) -> Option<Point> {
-        self.pointer.get()
-    }
-
-    pub(super) fn reset(&self) {
-        self.pointer.set(None);
+        Some(Self { canvas, listener, region })
     }
 
     pub(super) fn update(&self, viewport: [f32; 4], paper: [f32; 4], size: [f32; 2], at: Point, has_cursor: bool, layer: Option<&Layer>) {
@@ -164,7 +165,7 @@ impl Motion {
             [left.max(0.0), top.max(0.0), (left + width).min(w - edge), (top + height).min(hint - hh)]
         };
         let area = Region {
-            origin: [x, y], bounds, paper, half: [hw, hh], last: None,
+            origin: [x, y], bounds, paper, size: size.map(f64::from), last: None,
             style: layer.map(|l| l.style.clone()),
         };
         *self.region.borrow_mut() = ((has_cursor || layer.is_some()) && area.contains(at)).then_some(area);

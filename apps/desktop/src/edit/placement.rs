@@ -4,9 +4,11 @@ use super::{sign, stamping};
 use crate::app::App;
 use reader_core::{Point, Size};
 use rune::{Cursor, CursorImage, El, Live, Pixels, Tx, el};
+use std::cell::Cell;
 
 const OPACITY: f32 = 0.6;
 #[cfg(target_arch = "wasm32")]
+// The hint is 24 pt high, inset by 12 pt. Keep it clear of the browser overlay.
 const HINT_ROW: f32 = 36.0;
 
 #[cfg(target_arch = "wasm32")]
@@ -14,7 +16,10 @@ mod web;
 
 #[derive(Default)]
 pub(crate) struct State {
-    pointer: Option<Point>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pointer: Cell<Option<Point>>,
+    #[cfg(target_arch = "wasm32")]
+    pointer: std::rc::Rc<Cell<Option<Point>>>,
     preview: Option<Preview>,
 }
 
@@ -55,19 +60,7 @@ pub(super) fn preview_height([w, h]: [f32; 2]) -> f32 {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn cursor_size([width, height]: [f32; 2], scale: f32) -> Option<(u32, u32, f32)> {
-    // The 128 px browser limit applies to the CSS size. Rune's image-set can
-    // supply twice as many pixels without changing the impression's footprint.
-    if width.max(height) > 128.0 || width.min(height) < 2.0 {
-        return None;
-    }
-    let mouse = web_sys::window()?.match_media("(hover: hover) and (pointer: fine)").ok()??;
-    if !mouse.matches() || !web_sys::css::supports_with_value("cursor", "image-set(url(blob:cursor) 2x) 0 0, auto").ok()? {
-        return None;
-    }
-    let density = if scale > 1.0 { 2.0 } else { 1.0 };
-    Some((width.round() as u32 * density as u32, height.round() as u32 * density as u32, density))
-}
+use web::cursor_size;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn cursor_size(points: [f32; 2], scale: f32) -> Option<(u32, u32, f32)> {
@@ -125,11 +118,7 @@ pub fn hover(s: &mut App, pointer: Option<Point>, tx: &mut Tx) {
     if active(s) {
         // The viewer also handles links and scroll bars. Keep any commit they requested.
         tx.chain_step(|tx| {
-            #[cfg(target_arch = "wasm32")]
-            if let Some(motion) = s.edit.placement.preview.as_ref().and_then(|p| p.motion.as_ref()) {
-                motion.reset();
-            }
-            s.edit.placement.pointer = pointer;
+            s.edit.placement.pointer.set(pointer);
             if !poll(s) {
                 tx.live_only();
             }
@@ -137,22 +126,21 @@ pub fn hover(s: &mut App, pointer: Option<Point>, tx: &mut Tx) {
     }
 }
 
-// The web host anchors wheel zoom at the last move Rune saw. The browser
-// may have moved the preview further without waking Rune.
-#[cfg(target_arch = "wasm32")]
-pub fn wheel_anchor(s: &App) -> Option<[f32; 2]> {
+// The browser can move the preview without sending Rune a hover event.
+pub fn zoom_anchor(s: &App, fallback: [f32; 2]) -> [f32; 2] {
     let state = &s.edit.placement;
-    let preview = state.preview.as_ref()?;
-    if preview.tab != s.tab()?.id || !active(s) {
-        return None;
+    if cfg!(target_arch = "wasm32") && active(s)
+        && let Some(p) = &state.preview
+        && s.tab().is_some_and(|tab| tab.id == p.tab)
+        && let Some(at) = state.pointer.get()
+    {
+        return [at.x, at.y];
     }
-    let at = preview.motion.as_ref()?.pointer().or(state.pointer)?;
-    Some([at.x, at.y])
+    fallback
 }
 
 /// Recheck even a stationary pointer when the pages scroll or zoom underneath it.
-fn target(s: &App) -> Option<(u64, usize, Size, Point, f32)> {
-    let p = s.edit.placement.pointer?;
+fn target(s: &App, p: Point) -> Option<(u64, usize, Size, Point, f32)> {
     let tab = s.tab()?;
     let v = &tab.view;
     let l = &v.layout;
@@ -167,15 +155,11 @@ fn target(s: &App) -> Option<(u64, usize, Size, Point, f32)> {
 /// The OS moves the signature or stamp while it fits around the pointer. At page edges
 /// the preview stops at the paper.
 pub fn poll(s: &mut App) -> bool {
-    // A scroll or zoom can move the page before the next ordinary hover.
-    #[cfg(target_arch = "wasm32")]
-    if let Some(at) = s.edit.placement.preview.as_ref().and_then(|p| p.motion.as_ref()).and_then(web::Motion::pointer) {
-        s.edit.placement.pointer = Some(at);
-    }
     if !active(s) {
-        s.edit.placement.pointer = None;
+        s.edit.placement.pointer.set(None);
     }
-    let Some((tab, page, size, pt, z)) = target(s) else {
+    let pointer = s.edit.placement.pointer.get();
+    let Some((tab, page, size, pt, z)) = pointer.and_then(|at| target(s, at)) else {
         return s.edit.placement.preview.take().is_some();
     };
     let mut changed = s.edit.placement.preview.as_ref().is_none_or(|p| (p.tab, p.page, p.size) != (tab, page, size));
@@ -188,56 +172,52 @@ pub fn poll(s: &mut App) -> bool {
             #[cfg(target_arch = "wasm32")]
             layer: None,
             #[cfg(target_arch = "wasm32")]
-            motion: web::Motion::new(),
+            motion: web::Motion::new(s.edit.placement.pointer.clone()),
         });
     }
     #[cfg(target_arch = "wasm32")]
     let viewport = web::viewport(s);
     let Some(p) = &mut s.edit.placement.preview else { return changed };
-    if let Some((px, dims)) = &p.image {
-        // Rune builds NSCursor images at 2x even on a 1x screen.
-        let scale = if cfg!(target_os = "macos") { 2.0 } else { s.scale };
-        if p.cursor_scale != Some((z, scale)) {
-            p.cursor_scale = Some((z, scale));
-            p.cursor = placement_cursor(px, *dims, z, scale);
-            changed = true;
+    let Some((px, dims)) = &p.image else { return changed };
+
+    // Rune builds NSCursor images at 2x even on a 1x screen.
+    let scale = if cfg!(target_os = "macos") { 2.0 } else { s.scale };
+    if p.cursor_scale != Some((z, scale)) {
+        p.cursor_scale = Some((z, scale));
+        p.cursor = placement_cursor(px, *dims, z, scale);
+        changed = true;
+    }
+    let [x, y, x1, y1] = bounds(size, [pt.x as f64, pt.y as f64], *dims);
+    let fits = p.cursor.is_some() && x == pt.x as f64 - dims[0] / 2.0 && y == pt.y as f64 - dims[1] / 2.0;
+    #[cfg(target_arch = "wasm32")]
+    let fits = fits && pointer.is_some_and(|at| {
+        // Chromium can discard a cursor that overlaps browser chrome.
+        let [w, h] = dims.map(|v| (v as f32 * z / 2.0).ceil());
+        at.x >= w && at.x + w <= s.viewport[0] && at.y >= h && at.y + h <= s.viewport[1]
+    });
+    changed |= std::mem::replace(&mut p.centered, fits) != fits;
+    #[cfg(target_arch = "wasm32")]
+    if let Some(at) = pointer {
+        let paper = [at.x - pt.x * z, at.y - pt.y * z, size.w * z, size.h * z];
+        let position = [paper[0] + x as f32 * z, paper[1] + y as f32 * z];
+        let extent = dims.map(|v| v as f32 * z);
+        let over_hint = position[1] + extent[1] >= s.viewport[1] - HINT_ROW;
+        changed |= std::mem::replace(&mut p.over_hint, over_hint) != over_hint;
+        if fits {
+            p.layer = None;
+        } else if changed && p.layer.is_none() {
+            p.layer = web::Layer::new(px);
         }
-        let [x, y, x1, y1] = bounds(size, [pt.x as f64, pt.y as f64], *dims);
-        let fits = p.cursor.is_some() && x == pt.x as f64 - dims[0] / 2.0 && y == pt.y as f64 - dims[1] / 2.0;
-        // Chromium can discard a cursor that overlaps browser chrome. Keep the
-        // preview clipped to the viewer when a zoomed page extends off screen.
-        #[cfg(target_arch = "wasm32")]
-        let fits = fits && s.edit.placement.pointer.is_some_and(|at| {
-            let [w, h] = dims.map(|v| (v as f32 * z / 2.0).ceil());
-            at.x >= w && at.x + w <= s.viewport[0] && at.y >= h && at.y + h <= s.viewport[1]
-        });
-        changed |= std::mem::replace(&mut p.centered, fits) != fits;
-        #[cfg(target_arch = "wasm32")]
-        if let Some(at) = s.edit.placement.pointer {
-            let left = at.x + (x as f32 - pt.x) * z;
-            let top = at.y + (y as f32 - pt.y) * z;
-            let [w, h] = dims.map(|v| v as f32 * z);
-            // Both browser layers draw above the viewer. Make room for the artwork
-            // in the bottom hint row (24 pt high, inset by 12 pt).
-            let over_hint = top + h >= s.viewport[1] - HINT_ROW;
-            changed |= std::mem::replace(&mut p.over_hint, over_hint) != over_hint;
-            if fits {
-                p.layer = None;
-            } else if changed && p.layer.is_none() {
-                p.layer = web::Layer::new(px);
-            }
-            if let Some(motion) = &p.motion {
-                let paper = [at.x - pt.x * z, at.y - pt.y * z, size.w * z, size.h * z];
-                motion.update(viewport, paper, [w, h], at, p.cursor.is_some(), p.layer.as_ref());
-            }
-            if let Some(layer) = &mut p.layer {
-                layer.place(viewport, [left, top], [w, h]);
-                return changed;
-            }
+        if let Some(motion) = &p.motion {
+            motion.update(viewport, paper, extent, at, p.cursor.is_some(), p.layer.as_ref());
         }
-        if !fits {
-            p.rect.snap([x, y, x1 - x, y1 - y].map(|v| v as f32 * z));
+        if let Some(layer) = &mut p.layer {
+            layer.place(viewport, position, extent);
+            return changed;
         }
+    }
+    if !fits {
+        p.rect.snap([x, y, x1 - x, y1 - y].map(|v| v as f32 * z));
     }
     changed
 }
