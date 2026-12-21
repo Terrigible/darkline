@@ -2,7 +2,8 @@
 
 use super::{App, OPACITY, Pixels, Point, Size, bounds};
 use crate::split;
-use std::cell::{Cell, RefCell};
+use reader_core::Rect;
+use std::cell::RefCell;
 use std::rc::Rc;
 use wasm_bindgen::{Clamped, JsCast, closure::Closure};
 use web_sys::{CanvasRenderingContext2d, CssStyleDeclaration, HtmlCanvasElement, HtmlElement, ImageData, PointerEvent};
@@ -21,6 +22,9 @@ pub(super) fn cursor_size([width, height]: [f32; 2], scale: f32) -> Option<(u32,
     Some((width.round() as u32 * density as u32, height.round() as u32 * density as u32, density))
 }
 
+// The placement hint is 24 pt tall and inset by 12 pt.
+pub(super) const HINT_ROW: f32 = 36.0;
+
 pub(super) fn viewport(s: &App) -> [f32; 4] {
     let [mut x, mut y] = s.canvas_at;
     let [w, h] = s.viewport;
@@ -38,9 +42,8 @@ pub(super) fn viewport(s: &App) -> [f32; 4] {
 
 pub(super) struct Layer {
     clip: HtmlElement,
-    transform: Rc<Transform>,
-    viewport: [f32; 4],
-    size: [f32; 2],
+    style: CssStyleDeclaration,
+    position: Option<[f32; 2]>,
 }
 
 impl Layer {
@@ -60,133 +63,108 @@ impl Layer {
         style.set_css_text(&format!("position:absolute;left:0;top:0;opacity:{OPACITY};will-change:transform"));
         clip.append_child(&canvas).ok()?;
         doc.body()?.append_child(&clip).ok()?;
-        let transform = Rc::new(Transform { style, position: Cell::new(None) });
-        Some(Self { clip, transform, viewport: [0.0; 4], size: [0.0; 2] })
-    }
-
-    pub(super) fn place(&mut self, viewport: [f32; 4], position: [f32; 2], size: [f32; 2]) {
-        if self.viewport != viewport {
-            self.viewport = viewport;
-            let [x, y, w, h] = viewport;
-            self.clip.style().set_css_text(&format!(
-                "position:fixed;pointer-events:none;overflow:hidden;z-index:1;left:{x}px;top:{y}px;width:{w}px;height:{h}px"
-            ));
-        }
-        if self.size != size {
-            self.size = size;
-            let [w, h] = size;
-            let _ = self.transform.style.set_property("width", &format!("{w}px"));
-            let _ = self.transform.style.set_property("height", &format!("{h}px"));
-        }
-        self.transform.place(position);
-    }
-}
-
-struct Transform {
-    style: CssStyleDeclaration,
-    position: Cell<Option<[f32; 2]>>,
-}
-
-impl Transform {
-    fn place(&self, [x, y]: [f32; 2]) {
-        // Both paths can reach the same clamped position at the paper edge.
-        if self.position.replace(Some([x, y])) != Some([x, y]) {
-            let _ = self.style.set_property("transform", &format!("translate3d({x}px,{y}px,0)"));
-        }
-    }
-}
-
-// Only intercept moves that keep the same page, cursor, scroll bars and hint.
-struct Region {
-    origin: [f32; 2],
-    bounds: [f32; 4],
-    paper: [f32; 4],
-    size: [f64; 2],
-    transform: Option<Rc<Transform>>,
-}
-
-impl Region {
-    fn contains(&self, p: Point) -> bool {
-        let [l, t, r, b] = self.bounds;
-        p.x > l && p.x < r && p.y > t && p.y < b
-    }
-
-    fn place(&self, p: Point) {
-        let Some(transform) = &self.transform else { return };
-        let [left, top, width, height] = self.paper;
-        let pt = [(p.x - left) as f64, (p.y - top) as f64];
-        let [x, y, ..] = bounds(Size::new(width, height), pt, self.size);
-        transform.place([left + x as f32, top + y as f32]);
-    }
-}
-
-pub(super) type DirectPointer = Rc<Cell<Option<(u64, Point)>>>;
-
-pub(super) struct Motion {
-    canvas: HtmlCanvasElement,
-    listener: Closure<dyn FnMut(PointerEvent)>,
-    region: Rc<RefCell<Option<Region>>>,
-}
-
-impl Motion {
-    pub(super) fn new(tab: u64, pointer: DirectPointer) -> Option<Self> {
-        let doc = web_sys::window()?.document()?;
-        let canvas = doc.query_selector("canvas[data-rune-canvas]").ok()??.dyn_into::<HtmlCanvasElement>().ok()?;
-        let region = Rc::new(RefCell::new(None::<Region>));
-        let listener = Closure::new({
-            let region = region.clone();
-            move |e: PointerEvent| {
-                let mut current = region.borrow_mut();
-                let Some(area) = current.as_mut() else { return };
-                let at = Point::new(e.client_x() as f32 - area.origin[0], e.client_y() as f32 - area.origin[1]);
-                if !area.contains(at) || e.buttons() != 0 || e.button() != -1 || e.pointer_type() != "mouse" {
-                    *current = None;
-                    return;
-                }
-                // Rune receives the press with its own coordinates. Let it handle
-                // all button, drag, pen, touch, wheel and keyboard events normally.
-                area.place(at);
-                pointer.set(Some((tab, at)));
-                e.stop_immediate_propagation();
-            }
-        });
-        canvas.add_event_listener_with_callback_and_bool("pointermove", listener.as_ref().unchecked_ref(), true).ok()?;
-        Some(Self { canvas, listener, region })
-    }
-
-    pub(super) fn update(&self, viewport: [f32; 4], paper: [f32; 4], size: [f32; 2], at: Point, has_cursor: bool, layer: Option<&Layer>) {
-        let [x, y, w, h] = viewport;
-        let [left, top, width, height] = paper;
-        let [hw, hh] = size.map(|v| v * 0.5);
-        let edge = crate::tab::BAR_REVEAL;
-        let hint = h - super::HINT_ROW;
-        let bounds = if has_cursor {
-            // Rune switches between the cursor and the layer at the paper edge.
-            [
-                left.max(0.0) + hw.ceil(), top.max(0.0) + hh.ceil(),
-                (left + width).min(w) - hw.ceil().max(edge),
-                (top + height).min(hint) - hh.ceil(),
-            ]
-        } else {
-            // A large preview stays on its layer all the way to the edge.
-            [left.max(0.0), top.max(0.0), (left + width).min(w - edge), (top + height).min(hint - hh)]
-        };
-        let area = Region {
-            origin: [x, y], bounds, paper, size: size.map(f64::from),
-            transform: layer.map(|l| l.transform.clone()),
-        };
-        *self.region.borrow_mut() = ((has_cursor || layer.is_some()) && area.contains(at)).then_some(area);
-    }
-}
-
-impl Drop for Motion {
-    fn drop(&mut self) {
-        let _ = self.canvas.remove_event_listener_with_callback_and_bool("pointermove", self.listener.as_ref().unchecked_ref(), true);
+        Some(Self { clip, style, position: None })
     }
 }
 
 impl Drop for Layer {
     fn drop(&mut self) {
         self.clip.remove();
+    }
+}
+
+// Rune and the direct mouse listener share the same layer and page limits.
+#[derive(Default)]
+pub(super) struct Region {
+    viewport: [f32; 4],
+    paper: [f32; 4],
+    size: [f32; 2],
+    safe: Rect,
+    pub(super) layer: Option<Layer>,
+}
+
+impl Region {
+    fn place(&mut self, at: Point) {
+        let Some(layer) = &mut self.layer else { return };
+        let [l, t, w, h] = self.paper;
+        let pt = [(at.x - l) as f64, (at.y - t) as f64];
+        let [x, y, ..] = bounds(Size::new(w, h), pt, self.size.map(f64::from));
+        let (x, y) = (l + x as f32, t + y as f32);
+        if layer.position.replace([x, y]) != Some([x, y]) {
+            let _ = layer.style.set_property("transform", &format!("translate3d({x}px,{y}px,0)"));
+        }
+    }
+
+    pub(super) fn update(&mut self, viewport: [f32; 4], paper: [f32; 4], size: [f32; 2], at: Point, cursor: bool, find: bool) {
+        let [x, y, w, h] = viewport;
+        let [left, top, width, height] = paper;
+        let [hw, hh] = size.map(|v| v * 0.5);
+        let edge = crate::tab::BAR_REVEAL;
+        let hint = h - HINT_ROW;
+        if let Some(layer) = &self.layer {
+            if layer.position.is_none() || self.viewport != viewport {
+                layer.clip.style().set_css_text(&format!(
+                    "position:fixed;pointer-events:none;overflow:hidden;z-index:1;left:{x}px;top:{y}px;width:{w}px;height:{h}px"
+                ));
+            }
+            if layer.position.is_none() || self.size != size {
+                let _ = layer.style.set_property("width", &format!("{}px", size[0]));
+                let _ = layer.style.set_property("height", &format!("{}px", size[1]));
+            }
+        }
+        self.viewport = viewport;
+        self.size = size;
+        self.paper = paper;
+        // Only skip Rune while page, cursor, scroll bars and hint stay the same.
+        self.safe = if find || (!cursor && self.layer.is_none()) {
+            Rect::EMPTY
+        } else if cursor {
+            Rect::new(left.max(0.0) + hw.ceil(), top.max(0.0) + hh.ceil(),
+                (left + width).min(w) - hw.ceil().max(edge), (top + height).min(hint) - hh.ceil())
+        } else {
+            Rect::new(left.max(0.0), top.max(0.0), (left + width).min(w - edge), (top + height).min(hint - hh))
+        };
+        if !self.inside(at) {
+            self.safe = Rect::EMPTY;
+        }
+        self.place(at);
+    }
+
+    fn inside(&self, p: Point) -> bool {
+        let r = self.safe;
+        p.x > r.x0 && p.x < r.x1 && p.y > r.y0 && p.y < r.y1
+    }
+}
+
+pub(super) struct Motion {
+    canvas: HtmlCanvasElement,
+    listener: Closure<dyn FnMut(PointerEvent)>,
+}
+
+impl Motion {
+    pub(super) fn new(tab: u64, pointer: super::Pointer, region: Rc<RefCell<Region>>) -> Option<Self> {
+        let doc = web_sys::window()?.document()?;
+        let canvas = doc.query_selector("canvas[data-rune-canvas]").ok()??.dyn_into::<HtmlCanvasElement>().ok()?;
+        let listener = Closure::new(move |e: PointerEvent| {
+            let mut area = region.borrow_mut();
+            let [x, y, ..] = area.viewport;
+            let at = Point::new(e.client_x() as f32 - x, e.client_y() as f32 - y);
+            if !area.inside(at) || e.buttons() != 0 || e.button() != -1 || e.pointer_type() != "mouse" {
+                area.safe = Rect::EMPTY;
+                return;
+            }
+            // The press still reaches Rune with its own coordinates.
+            area.place(at);
+            pointer.set(Some((tab, at)));
+            e.stop_immediate_propagation();
+        });
+        canvas.add_event_listener_with_callback_and_bool("pointermove", listener.as_ref().unchecked_ref(), true).ok()?;
+        Some(Self { canvas, listener })
+    }
+}
+
+impl Drop for Motion {
+    fn drop(&mut self) {
+        let _ = self.canvas.remove_event_listener_with_callback_and_bool("pointermove", self.listener.as_ref().unchecked_ref(), true);
     }
 }

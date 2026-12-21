@@ -1637,7 +1637,7 @@ impl App {
         // Rune's last hover can predate a direct move. Keep the same pivot
         // for every wheel step, even when pinching hides the preview.
         #[cfg(target_arch = "wasm32")]
-        let p = crate::edit::placement::direct_pointer(self).map_or(p, |at| [at.x, at.y]);
+        let p = crate::edit::placement::pointer(self).map_or(p, |at| [at.x, at.y]);
         let (viewport, scale) = (self.viewport, self.scale);
         let Some(tab) = self.tab_mut() else { return };
         if tab.view.layout.is_empty() {

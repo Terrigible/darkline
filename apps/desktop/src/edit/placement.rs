@@ -6,25 +6,24 @@ use reader_core::{Point, Size};
 use rune::{Cursor, CursorImage, El, Live, Pixels, Tx, el};
 
 const OPACITY: f32 = 0.6;
-#[cfg(target_arch = "wasm32")]
-// The hint is 24 pt high, inset by 12 pt. Keep it clear of the browser overlay.
-const HINT_ROW: f32 = 36.0;
 
 #[cfg(target_arch = "wasm32")]
 mod web;
 
+// A tab-scoped hover survives a pinch even while the preview is hidden.
+#[cfg(target_arch = "wasm32")]
+type Pointer = std::rc::Rc<std::cell::Cell<Option<(u64, Point)>>>;
+#[cfg(not(target_arch = "wasm32"))]
+type Pointer = std::cell::Cell<Option<(u64, Point)>>;
+
 #[derive(Default)]
 pub(crate) struct State {
-    pointer: Option<Point>,
-    #[cfg(target_arch = "wasm32")]
-    direct: web::DirectPointer,
+    pointer: Pointer,
     preview: Option<Preview>,
 }
 
 struct Preview {
-    tab: u64,
-    page: usize,
-    size: Size,
+    key: (u64, usize, Size),
     // A failed thumbnail shouldn't retry on every move. The press can still place it.
     image: Option<(Pixels, [f64; 2])>,
     rect: Live<[f32; 4]>,
@@ -33,9 +32,9 @@ struct Preview {
     centered: bool,
     over_hint: bool,
     #[cfg(target_arch = "wasm32")]
-    layer: Option<web::Layer>,
+    region: std::rc::Rc<std::cell::RefCell<web::Region>>,
     #[cfg(target_arch = "wasm32")]
-    motion: Option<web::Motion>,
+    _motion: Option<web::Motion>,
 }
 
 pub fn active(s: &App) -> bool {
@@ -116,9 +115,7 @@ pub fn hover(s: &mut App, pointer: Option<Point>, tx: &mut Tx) {
     if active(s) {
         // The viewer also handles links and scroll bars. Keep any commit they requested.
         tx.chain_step(|tx| {
-            #[cfg(target_arch = "wasm32")]
-            s.edit.placement.direct.set(None);
-            s.edit.placement.pointer = pointer;
+            s.edit.placement.pointer.set(s.tab().map(|t| t.id).zip(pointer));
             if !poll(s) {
                 tx.live_only();
             }
@@ -126,9 +123,8 @@ pub fn hover(s: &mut App, pointer: Option<Point>, tx: &mut Tx) {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn direct_pointer(s: &App) -> Option<Point> {
-    let (tab, at) = s.edit.placement.direct.get()?;
+pub fn pointer(s: &App) -> Option<Point> {
+    let (tab, at) = s.edit.placement.pointer.get()?;
     (s.tab()?.id == tab && active(s)).then_some(at)
 }
 
@@ -148,28 +144,27 @@ fn target(s: &App, p: Point) -> Option<(u64, usize, Size, Point, f32)> {
 /// The OS moves the signature or stamp while it fits around the pointer. At page edges
 /// the preview stops at the paper.
 pub fn poll(s: &mut App) -> bool {
-    if !active(s) {
-        #[cfg(target_arch = "wasm32")]
-        s.edit.placement.direct.set(None);
-        s.edit.placement.pointer = None;
-    }
-    let pointer = s.edit.placement.pointer;
-    #[cfg(target_arch = "wasm32")]
-    let pointer = direct_pointer(s).or(pointer);
+    let pointer = pointer(s);
     let Some((tab, page, size, pt, z)) = pointer.and_then(|at| target(s, at)) else {
+        if !active(s) {
+            s.edit.placement.pointer.set(None);
+        }
         return s.edit.placement.preview.take().is_some();
     };
-    let mut changed = s.edit.placement.preview.as_ref().is_none_or(|p| (p.tab, p.page, p.size) != (tab, page, size));
+    let key = (tab, page, size);
+    let mut changed = s.edit.placement.preview.as_ref().is_none_or(|p| p.key != key);
     if changed {
         // A custom stamp can include the page number, changing both its words and its width.
         let image = if sign::placing(s) { sign::preview(s, size) } else { stamping::preview(s, page, size) };
+        #[cfg(target_arch = "wasm32")]
+        let region = std::rc::Rc::new(std::cell::RefCell::new(web::Region::default()));
         s.edit.placement.preview = Some(Preview {
-            tab, page, size, image, rect: Live::new([0.0; 4]), cursor: None, centered: false,
+            key, image, rect: Live::new([0.0; 4]), cursor: None, centered: false,
             cursor_scale: None, over_hint: false,
             #[cfg(target_arch = "wasm32")]
-            layer: None,
+            _motion: web::Motion::new(tab, s.edit.placement.pointer.clone(), region.clone()),
             #[cfg(target_arch = "wasm32")]
-            motion: None,
+            region,
         });
     }
     #[cfg(target_arch = "wasm32")]
@@ -196,28 +191,17 @@ pub fn poll(s: &mut App) -> bool {
     #[cfg(target_arch = "wasm32")]
     if let Some(at) = pointer {
         let paper = [at.x - pt.x * z, at.y - pt.y * z, size.w * z, size.h * z];
-        let position = [paper[0] + x as f32 * z, paper[1] + y as f32 * z];
-        let extent = dims.map(|v| v as f32 * z);
-        let over_hint = position[1] + extent[1] >= s.viewport[1] - HINT_ROW;
-        changed |= std::mem::replace(&mut p.over_hint, over_hint) != over_hint;
+        let mut region = p.region.borrow_mut();
         if fits {
-            p.layer = None;
-        } else if changed && p.layer.is_none() {
-            p.layer = web::Layer::new(px);
+            region.layer = None;
+        } else if changed && region.layer.is_none() {
+            region.layer = web::Layer::new(px);
         }
-        // Find floats above the page. Leave hit testing to Rune while it's open.
-        if s.search_open {
-            p.motion = None;
-        } else {
-            if p.motion.is_none() {
-                p.motion = web::Motion::new(tab, s.edit.placement.direct.clone());
-            }
-            if let Some(motion) = &p.motion {
-                motion.update(viewport, paper, extent, at, p.cursor.is_some(), p.layer.as_ref());
-            }
-        }
-        if let Some(layer) = &mut p.layer {
-            layer.place(viewport, position, extent);
+        let extent = dims.map(|v| v as f32 * z);
+        region.update(viewport, paper, extent, at, p.cursor.is_some(), s.search_open);
+        let over_hint = paper[1] + y as f32 * z + extent[1] >= s.viewport[1] - web::HINT_ROW;
+        changed |= std::mem::replace(&mut p.over_hint, over_hint) != over_hint;
+        if region.layer.is_some() {
             return changed;
         }
     }
@@ -228,9 +212,9 @@ pub fn poll(s: &mut App) -> bool {
 }
 
 pub(super) fn overlay(s: &App, page: usize) -> Option<El> {
-    let p = s.edit.placement.preview.as_ref().filter(|p| p.page == page && !p.centered && active(s))?;
+    let p = s.edit.placement.preview.as_ref().filter(|p| p.key.1 == page && !p.centered && active(s))?;
     #[cfg(target_arch = "wasm32")]
-    if p.layer.is_some() {
+    if p.region.borrow().layer.is_some() {
         return None;
     }
     let (px, _) = p.image.as_ref()?;

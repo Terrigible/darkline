@@ -47,11 +47,8 @@ const COLORS: [Ink; 5] = [(engine::GREEN, t::colour_green), (engine::RED, t::col
 /// The New Stamp dialog's width inside its margins.
 const BODY_W: f32 = 400.0;
 
-struct Thumb {
-    px: Pixels,
-    size: [f32; 2],
-    natural: [f32; 2],
-}
+/// Pixels and their size in points.
+type Thumb = (Pixels, f32, f32);
 
 /// A stamp in the library: a standard one, or one of the person's own (its id).
 #[derive(Clone, Debug, PartialEq)]
@@ -192,17 +189,16 @@ fn fill(s: &App, st: Option<Standard>, page: usize, pages: usize) -> Fill {
 }
 
 fn thumb(look: &Look, height: f32, scale: f32) -> Option<Thumb> {
-    let (natural, b) = engine::preview(look, (height * scale).round().max(1.0) as u32).ok()?;
+    let (w, h, data) = engine::render(look, (height * scale).round().max(1.0) as u32).ok()?;
     let px = Pixels::new();
-    px.set(b.width, b.height, b.data);
-    Some(Thumb { px, size: [b.width as f32 / scale, b.height as f32 / scale], natural })
+    px.set(w, h, data);
+    Some((px, w as f32 / scale, h as f32 / scale))
 }
 
 /// `t`'s size scaled down (never up) to fit `max`.
 fn fit(t: &Thumb, max: [f32; 2]) -> [f32; 2] {
-    let [w, h] = t.size;
-    let k = (max[0] / w).min(max[1] / h).min(1.0);
-    [w * k, h * k]
+    let k = (max[0] / t.1).min(max[1] / t.2).min(1.0);
+    [t.1 * k, t.2 * k]
 }
 
 /// The popover's cells, drawn again for a new language, day or name, or a changed library.
@@ -277,23 +273,9 @@ fn dimensions(look: &Look, drawn: [f32; 2], size: reader_core::Size) -> [f64; 2]
 pub(super) fn preview(s: &mut App, page: usize, size: reader_core::Size) -> Option<(Pixels, [f64; 2])> {
     let which = s.edit.sp.placing.clone()?;
     let look = look_for(s, &which, page)?;
-    // The library resolves page fields against a one-page sample.
-    let paged = matches!(&look, Look::Text { template: Some(t), .. } if t.contains("{page}") || t.contains("{pages}"));
-    let cached = s.edit.sp.cells.as_ref().filter(|_| !paged).and_then(|(cells, _)| {
-        cells.iter().find(|c| c.which == which)?.thumb.as_ref()
-    });
-    let natural = match cached {
-        Some(t) => t.natural,
-        None => engine::draw(&look).ok()?.size,
-    };
-    if let Some(t) = thumb(&look, super::placement::preview_height(natural), 1.0) {
-        return Some((t.px, dimensions(&look, t.natural, size)));
-    }
-    if let Some(t) = cached {
-        return Some((t.px.clone(), dimensions(&look, t.natural, size)));
-    }
-    let t = thumb(&look, PICTURE, s.scale.max(1.0))?;
-    Some((t.px, dimensions(&look, t.natural, size)))
+    let (natural, b) = engine::preview(&look, |size| super::placement::preview_height(size) as u32)
+        .or_else(|_| engine::preview(&look, |_| (PICTURE * s.scale.max(1.0)).round() as u32)).ok()?;
+    Some((Pixels::from_rgba(b.width, b.height, b.data), dimensions(&look, natural, size)))
 }
 
 /// Put the stamp being placed on page `page`, centred on `pt` (kept on the page), and pick it.
@@ -509,10 +491,7 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
 }
 
 pub fn cursor(s: &App) -> Option<Cursor> {
-    if s.edit.sp.turn.is_some() {
-        return Some(Cursor::Grabbing);
-    }
-    None
+    s.edit.sp.turn.as_ref().map(|_| Cursor::Grabbing)
 }
 
 /// The library or the opacity slider is open (its Esc is the popover's).
@@ -681,7 +660,7 @@ fn cell(c: &Cell, i: usize, count: usize, k: &Kit) -> El {
         });
     if let Some(t) = &c.thumb {
         let [w, h] = fit(t, [CELL[0] - 12.0, CELL[1] - 10.0]);
-        b = b.child(el().size(w, h).pixels(&t.px));
+        b = b.child(el().size(w, h).pixels(&t.0));
     }
     b
 }
@@ -945,7 +924,7 @@ fn create_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
     preview = match &c.preview {
         Some(p) => {
             let [w, h] = fit(p, [BODY_W - 24.0, 72.0]);
-            preview.child(el().size(w, h).pixels(&p.px))
+            preview.child(el().size(w, h).pixels(&p.0))
         }
         None => preview.child(text(if c.mode == 0 { t::stamps_words_empty() } else { t::stamps_image_empty() }).font(k.ty.small).color(k.c.text_muted)),
     };
