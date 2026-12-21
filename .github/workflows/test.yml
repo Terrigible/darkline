@@ -4,6 +4,10 @@ name: Test suite
 # Never runs on PRs or pushes to dev.
 on:
   workflow_dispatch:
+    inputs:
+      revision:
+        description: Optional branch or commit to test with this workflow
+        type: string
   workflow_call:
 
 permissions:
@@ -22,19 +26,26 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
-  test-linux:
-    name: Tests (Linux release)
-    runs-on: blacksmith-8vcpu-ubuntu-2404
-    timeout-minutes: 45
-    env:
-      RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
+  test:
+    name: Tests (${{ matrix.runner }}, release)
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-26]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.revision }}
           persist-credentials: false
       # mold is pinned to the noble archive build; apt checks it against Ubuntu's signed index.
       - name: Install Linux build dependencies
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq libxkbcommon-dev mold=2.30.0+dfsg-1build1
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libxkbcommon-dev mold=2.30.0+dfsg-1build1
+          echo 'RUSTFLAGS=-C link-arg=-fuse-ld=mold' >> "$GITHUB_ENV"
       - name: Read pinned Rust toolchain channel
         id: rust-channel
         run: |
@@ -47,7 +58,8 @@ jobs:
           toolchain: ${{ steps.rust-channel.outputs.channel }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: "test-linux-release-v1"
+          shared-key: "test-${{ runner.os }}-release-v1"
+          save-if: ${{ !inputs.revision }}
           cache-on-failure: true
       - name: Tests (release)
         run: cargo test --locked --workspace --release
