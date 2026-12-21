@@ -840,10 +840,7 @@ pub fn on_drag(s: &mut App, d: &mut Drag, alt: bool) -> bool {
 
 /// The pointer over the pages: the placement preview or a crosshair for drawing.
 pub fn cursor(s: &App) -> Option<Cursor> {
-    if super::placement::active(s) {
-        return Some(super::placement::cursor(s));
-    }
-    if let Some(c) = super::stamping::cursor(s) {
+    if let Some(c) = super::placement::cursor(s).or_else(|| super::stamping::cursor(s)) {
         return Some(c);
     }
     let mk = &s.edit.mk;

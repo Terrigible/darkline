@@ -4,7 +4,7 @@ use super::{App, OPACITY, Pixels, Point, Size, bounds};
 use crate::split;
 use reader_core::Rect;
 use std::cell::RefCell;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use wasm_bindgen::{Clamped, JsCast, closure::Closure};
 use web_sys::{CanvasRenderingContext2d, CssStyleDeclaration, HtmlCanvasElement, HtmlElement, ImageData, PointerEvent};
 
@@ -40,58 +40,43 @@ pub(super) fn viewport(s: &App) -> [f32; 4] {
     [x, y, w, h]
 }
 
-pub(super) struct Layer {
-    clip: HtmlElement,
-    style: CssStyleDeclaration,
-    position: Option<[f32; 2]>,
-}
+type Listener = (web_sys::Element, Closure<dyn FnMut(PointerEvent)>);
 
-impl Layer {
-    pub(super) fn new(px: &Pixels) -> Option<Self> {
-        let doc = web_sys::window()?.document()?;
-        let clip = doc.create_element("div").ok()?.dyn_into::<HtmlElement>().ok()?;
-        clip.set_attribute("aria-hidden", "true").ok()?;
-        let canvas = doc.create_element("canvas").ok()?.dyn_into::<HtmlCanvasElement>().ok()?;
-        px.with_rgba(|w, h, rgba| {
-            canvas.set_width(w);
-            canvas.set_height(h);
-            let ctx = canvas.get_context("2d").ok()??.dyn_into::<CanvasRenderingContext2d>().ok()?;
-            let image = ImageData::new_with_u8_clamped_array_and_sh(Clamped(rgba), w, h).ok()?;
-            ctx.put_image_data(&image, 0.0, 0.0).ok()
-        })??;
-        let style = canvas.style();
-        style.set_css_text(&format!("position:absolute;left:0;top:0;opacity:{OPACITY};will-change:transform"));
-        clip.append_child(&canvas).ok()?;
-        doc.body()?.append_child(&clip).ok()?;
-        Some(Self { clip, style, position: None })
-    }
-}
-
-impl Drop for Layer {
-    fn drop(&mut self) {
-        self.clip.remove();
-    }
-}
-
-// Rune and the direct mouse listener share the same layer and page limits.
 #[derive(Default)]
-pub(super) struct Region {
+pub(super) struct Overlay {
+    listener: Option<Listener>,
+    pub(super) layer: Option<(HtmlElement, CssStyleDeclaration)>,
+    position: Option<[f32; 2]>,
     viewport: [f32; 4],
     paper: [f32; 4],
     size: [f32; 2],
     safe: Rect,
-    pub(super) layer: Option<Layer>,
 }
 
-impl Region {
+impl Overlay {
+    pub(super) fn attach(tab: u64, pointer: super::Pointer) -> Rc<RefCell<Self>> {
+        let overlay = Rc::new(RefCell::new(Self::default()));
+        overlay.borrow_mut().listener = listen(Rc::downgrade(&overlay), tab, pointer);
+        overlay
+    }
+
+    pub(super) fn set_image(&mut self, image: Option<&Pixels>) {
+        if let Some(px) = image {
+            self.layer = self.layer.take().or_else(|| mount(px));
+        } else if let Some((clip, _)) = self.layer.take() {
+            clip.remove();
+            self.position = None;
+        }
+    }
+
     fn place(&mut self, at: Point) {
-        let Some(layer) = &mut self.layer else { return };
+        let Some((_, style)) = &self.layer else { return };
         let [l, t, w, h] = self.paper;
         let pt = [(at.x - l) as f64, (at.y - t) as f64];
         let [x, y, ..] = bounds(Size::new(w, h), pt, self.size.map(f64::from));
         let (x, y) = (l + x as f32, t + y as f32);
-        if layer.position.replace([x, y]) != Some([x, y]) {
-            let _ = layer.style.set_property("transform", &format!("translate3d({x}px,{y}px,0)"));
+        if self.position.replace([x, y]) != Some([x, y]) {
+            let _ = style.set_property("transform", &format!("translate3d({x}px,{y}px,0)"));
         }
     }
 
@@ -101,20 +86,16 @@ impl Region {
         let [hw, hh] = size.map(|v| v * 0.5);
         let edge = crate::tab::BAR_REVEAL;
         let hint = h - HINT_ROW;
-        if let Some(layer) = &self.layer {
-            if layer.position.is_none() || self.viewport != viewport {
-                layer.clip.style().set_css_text(&format!(
-                    "position:fixed;pointer-events:none;overflow:hidden;z-index:1;left:{x}px;top:{y}px;width:{w}px;height:{h}px"
-                ));
-            }
-            if layer.position.is_none() || self.size != size {
-                let _ = layer.style.set_property("width", &format!("{}px", size[0]));
-                let _ = layer.style.set_property("height", &format!("{}px", size[1]));
-            }
+        if let Some((clip, style)) = &self.layer
+            && (self.position.is_none() || self.viewport != viewport || self.size != size)
+        {
+            clip.style().set_css_text(&format!(
+                "position:fixed;pointer-events:none;overflow:hidden;z-index:1;left:{x}px;top:{y}px;width:{w}px;height:{h}px"
+            ));
+            let _ = style.set_property("width", &format!("{}px", size[0]));
+            let _ = style.set_property("height", &format!("{}px", size[1]));
         }
-        self.viewport = viewport;
-        self.size = size;
-        self.paper = paper;
+        (self.viewport, self.size, self.paper) = (viewport, size, paper);
         // Only skip Rune while page, cursor, scroll bars and hint stay the same.
         self.safe = if find || (!cursor && self.layer.is_none()) {
             Rect::EMPTY
@@ -136,35 +117,50 @@ impl Region {
     }
 }
 
-pub(super) struct Motion {
-    canvas: HtmlCanvasElement,
-    listener: Closure<dyn FnMut(PointerEvent)>,
-}
-
-impl Motion {
-    pub(super) fn new(tab: u64, pointer: super::Pointer, region: Rc<RefCell<Region>>) -> Option<Self> {
-        let doc = web_sys::window()?.document()?;
-        let canvas = doc.query_selector("canvas[data-rune-canvas]").ok()??.dyn_into::<HtmlCanvasElement>().ok()?;
-        let listener = Closure::new(move |e: PointerEvent| {
-            let mut area = region.borrow_mut();
-            let [x, y, ..] = area.viewport;
-            let at = Point::new(e.client_x() as f32 - x, e.client_y() as f32 - y);
-            if !area.inside(at) || e.buttons() != 0 || e.button() != -1 || e.pointer_type() != "mouse" {
-                area.safe = Rect::EMPTY;
-                return;
-            }
-            // The press still reaches Rune with its own coordinates.
-            area.place(at);
-            pointer.set(Some((tab, at)));
-            e.stop_immediate_propagation();
-        });
-        canvas.add_event_listener_with_callback_and_bool("pointermove", listener.as_ref().unchecked_ref(), true).ok()?;
-        Some(Self { canvas, listener })
-    }
-}
-
-impl Drop for Motion {
+impl Drop for Overlay {
     fn drop(&mut self) {
-        let _ = self.canvas.remove_event_listener_with_callback_and_bool("pointermove", self.listener.as_ref().unchecked_ref(), true);
+        self.set_image(None);
+        if let Some((canvas, listener)) = &self.listener {
+            let _ = canvas.remove_event_listener_with_callback_and_bool("pointermove", listener.as_ref().unchecked_ref(), true);
+        }
     }
+}
+
+fn listen(weak: Weak<RefCell<Overlay>>, tab: u64, pointer: super::Pointer) -> Option<Listener> {
+    let canvas = web_sys::window()?.document()?.query_selector("canvas[data-rune-canvas]").ok()??;
+    let listener = Closure::new(move |e: PointerEvent| {
+        let Some(overlay) = weak.upgrade() else { return };
+        let mut area = overlay.borrow_mut();
+        let [x, y, ..] = area.viewport;
+        let at = Point::new(e.client_x() as f32 - x, e.client_y() as f32 - y);
+        if !area.inside(at) || e.buttons() != 0 || e.button() != -1 || e.pointer_type() != "mouse" {
+            area.safe = Rect::EMPTY;
+            return;
+        }
+        // The press still reaches Rune with its own coordinates.
+        area.place(at);
+        pointer.set(Some((tab, at)));
+        e.stop_immediate_propagation();
+    });
+    canvas.add_event_listener_with_callback_and_bool("pointermove", listener.as_ref().unchecked_ref(), true).ok()?;
+    Some((canvas, listener))
+}
+
+fn mount(px: &Pixels) -> Option<(HtmlElement, CssStyleDeclaration)> {
+    let doc = web_sys::window()?.document()?;
+    let clip = doc.create_element("div").ok()?.dyn_into::<HtmlElement>().ok()?;
+    clip.set_attribute("aria-hidden", "true").ok()?;
+    let canvas = doc.create_element("canvas").ok()?.dyn_into::<HtmlCanvasElement>().ok()?;
+    px.with_rgba(|w, h, rgba| {
+        canvas.set_width(w);
+        canvas.set_height(h);
+        let ctx = canvas.get_context("2d").ok()??.dyn_into::<CanvasRenderingContext2d>().ok()?;
+        let image = ImageData::new_with_u8_clamped_array_and_sh(Clamped(rgba), w, h).ok()?;
+        ctx.put_image_data(&image, 0.0, 0.0).ok()
+    })??;
+    let style = canvas.style();
+    style.set_css_text(&format!("position:absolute;left:0;top:0;opacity:{OPACITY};will-change:transform"));
+    clip.append_child(&canvas).ok()?;
+    doc.body()?.append_child(&clip).ok()?;
+    Some((clip, style))
 }

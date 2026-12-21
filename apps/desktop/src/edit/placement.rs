@@ -32,9 +32,7 @@ struct Preview {
     centered: bool,
     over_hint: bool,
     #[cfg(target_arch = "wasm32")]
-    region: std::rc::Rc<std::cell::RefCell<web::Region>>,
-    #[cfg(target_arch = "wasm32")]
-    _motion: Option<web::Motion>,
+    web: std::rc::Rc<std::cell::RefCell<web::Overlay>>,
 }
 
 pub fn active(s: &App) -> bool {
@@ -45,9 +43,11 @@ pub fn show_hint(s: &App) -> bool {
     !cfg!(target_arch = "wasm32") || !active(s) || s.edit.placement.preview.as_ref().is_none_or(|p| !p.over_hint)
 }
 
-pub fn cursor(s: &App) -> Cursor {
-    s.edit.placement.preview.as_ref().filter(|p| p.centered).and_then(|p| p.cursor)
-        .map_or(Cursor::Default, Cursor::Image)
+pub fn cursor(s: &App) -> Option<Cursor> {
+    #[cfg(feature = "fs")]
+    if sign::placing_details(s) { return Some(Cursor::Crosshair); }
+    let image = s.edit.placement.preview.as_ref().filter(|p| p.centered).and_then(|p| p.cursor);
+    active(s).then(|| image.map_or(Cursor::Default, Cursor::Image))
 }
 
 /// Render the original artwork at twice Rune's maximum cursor resolution. A library
@@ -80,23 +80,16 @@ fn cursor_size(points: [f32; 2], scale: f32) -> Option<(u32, u32, f32)> {
     })
 }
 
-fn placement_cursor(px: &Pixels, dims: [f64; 2], zoom: f32, scale: f32) -> Option<CursorImage> {
-    use pic_scale::{ImageSize, ImageStore, ImageStoreMut, ResamplingFunction, Scaler};
+fn placement_cursor(px: &Pixels, points: [f32; 2], scale: f32) -> Option<CursorImage> {
+    use pic_scale::{ImageStore, ImageStoreMut, ResamplingFunction, Scaler};
 
-    let (cw, ch, density) = cursor_size(dims.map(|v| v as f32 * zoom), scale)?;
+    let (cw, ch, density) = cursor_size(points, scale)?;
     px.with_rgba(|w, h, bytes| {
-        let mut rgba = if (w, h) == (cw, ch) {
-            bytes.to_vec()
-        } else {
-            let src = ImageStore::from_slice(bytes, w as usize, h as usize).ok()?;
-            let mut data = vec![0; (cw * ch * 4) as usize];
-            let mut dst = ImageStoreMut::from_slice(&mut data, cw as usize, ch as usize).ok()?;
-            let plan = Scaler::new(ResamplingFunction::Lanczos3).plan_rgba_resampling(
-                ImageSize::new(w as usize, h as usize), ImageSize::new(cw as usize, ch as usize), true,
-            ).ok()?;
-            plan.resample(&src, &mut dst).ok()?;
-            data
-        };
+        let src = ImageStore::from_slice(bytes, w as usize, h as usize).ok()?;
+        let mut rgba = vec![0; (cw * ch * 4) as usize];
+        let mut dst = ImageStoreMut::from_slice(&mut rgba, cw as usize, ch as usize).ok()?;
+        let plan = Scaler::new(ResamplingFunction::Lanczos3).plan_rgba_resampling(src.size(), dst.size(), true).ok()?;
+        plan.resample(&src, &mut dst).ok()?;
         for a in rgba.iter_mut().skip(3).step_by(4) {
             *a = (*a as f32 * OPACITY).round() as u8;
         }
@@ -129,7 +122,8 @@ pub fn pointer(s: &App) -> Option<Point> {
 }
 
 /// Recheck even a stationary pointer when the pages scroll or zoom underneath it.
-fn target(s: &App, p: Point) -> Option<(u64, usize, Size, Point, f32)> {
+fn target(s: &App) -> Option<(u64, usize, Size, Point, Point, f32)> {
+    let p = pointer(s)?;
     let tab = s.tab()?;
     let v = &tab.view;
     let l = &v.layout;
@@ -138,14 +132,13 @@ fn target(s: &App, p: Point) -> Option<(u64, usize, Size, Point, f32)> {
     }
     let world = Point::new(p.x + v.scroll[0], p.y + v.scroll[1]);
     let (page, pt) = l.to_page(world);
-    l.page_rect(page).contains(world).then(|| (tab.id, page, l.sizes[page], pt, l.zoom))
+    l.page_rect(page).contains(world).then(|| (tab.id, page, l.sizes[page], p, pt, l.zoom))
 }
 
 /// The OS moves the signature or stamp while it fits around the pointer. At page edges
 /// the preview stops at the paper.
 pub fn poll(s: &mut App) -> bool {
-    let pointer = pointer(s);
-    let Some((tab, page, size, pt, z)) = pointer.and_then(|at| target(s, at)) else {
+    let Some((tab, page, size, at, pt, z)) = target(s) else {
         if !active(s) {
             s.edit.placement.pointer.set(None);
         }
@@ -156,15 +149,11 @@ pub fn poll(s: &mut App) -> bool {
     if changed {
         // A custom stamp can include the page number, changing both its words and its width.
         let image = if sign::placing(s) { sign::preview(s, size) } else { stamping::preview(s, page, size) };
-        #[cfg(target_arch = "wasm32")]
-        let region = std::rc::Rc::new(std::cell::RefCell::new(web::Region::default()));
         s.edit.placement.preview = Some(Preview {
             key, image, rect: Live::new([0.0; 4]), cursor: None, centered: false,
             cursor_scale: None, over_hint: false,
             #[cfg(target_arch = "wasm32")]
-            _motion: web::Motion::new(tab, s.edit.placement.pointer.clone(), region.clone()),
-            #[cfg(target_arch = "wasm32")]
-            region,
+            web: web::Overlay::attach(tab, s.edit.placement.pointer.clone()),
         });
     }
     #[cfg(target_arch = "wasm32")]
@@ -172,41 +161,38 @@ pub fn poll(s: &mut App) -> bool {
     let Some(p) = &mut s.edit.placement.preview else { return changed };
     let Some((px, dims)) = &p.image else { return changed };
 
+    let extent = dims.map(|v| v as f32 * z);
     // Rune builds NSCursor images at 2x even on a 1x screen.
     let scale = if cfg!(target_os = "macos") { 2.0 } else { s.scale };
     if p.cursor_scale != Some((z, scale)) {
         p.cursor_scale = Some((z, scale));
-        p.cursor = placement_cursor(px, *dims, z, scale);
+        p.cursor = placement_cursor(px, extent, scale);
         changed = true;
     }
-    let [x, y, x1, y1] = bounds(size, [pt.x as f64, pt.y as f64], *dims);
+    let [x, y, ..] = bounds(size, [pt.x as f64, pt.y as f64], *dims);
     let fits = p.cursor.is_some() && x == pt.x as f64 - dims[0] / 2.0 && y == pt.y as f64 - dims[1] / 2.0;
-    #[cfg(target_arch = "wasm32")]
-    let fits = fits && pointer.is_some_and(|at| {
-        // Chromium can discard a cursor that overlaps browser chrome.
-        let [w, h] = dims.map(|v| (v as f32 * z / 2.0).ceil());
+    // Chromium can discard a cursor that overlaps browser chrome.
+    let fits = fits && (!cfg!(target_arch = "wasm32") || {
+        let [w, h] = extent.map(|v| (v / 2.0).ceil());
         at.x >= w && at.x + w <= s.viewport[0] && at.y >= h && at.y + h <= s.viewport[1]
     });
     changed |= std::mem::replace(&mut p.centered, fits) != fits;
     #[cfg(target_arch = "wasm32")]
-    if let Some(at) = pointer {
+    {
         let paper = [at.x - pt.x * z, at.y - pt.y * z, size.w * z, size.h * z];
-        let mut region = p.region.borrow_mut();
-        if fits {
-            region.layer = None;
-        } else if changed && region.layer.is_none() {
-            region.layer = web::Layer::new(px);
+        let mut web = p.web.borrow_mut();
+        if changed {
+            web.set_image((!fits).then_some(px));
         }
-        let extent = dims.map(|v| v as f32 * z);
-        region.update(viewport, paper, extent, at, p.cursor.is_some(), s.search_open);
-        let over_hint = paper[1] + y as f32 * z + extent[1] >= s.viewport[1] - web::HINT_ROW;
+        web.update(viewport, paper, extent, at, p.cursor.is_some(), s.search_open);
+        let over_hint = paper[1] + y as f32 * z + extent[1] >= viewport[3] - web::HINT_ROW;
         changed |= std::mem::replace(&mut p.over_hint, over_hint) != over_hint;
-        if region.layer.is_some() {
+        if web.layer.is_some() {
             return changed;
         }
     }
     if !fits {
-        p.rect.snap([x, y, x1 - x, y1 - y].map(|v| v as f32 * z));
+        p.rect.snap([x as f32 * z, y as f32 * z, extent[0], extent[1]]);
     }
     changed
 }
@@ -214,7 +200,7 @@ pub fn poll(s: &mut App) -> bool {
 pub(super) fn overlay(s: &App, page: usize) -> Option<El> {
     let p = s.edit.placement.preview.as_ref().filter(|p| p.key.1 == page && !p.centered && active(s))?;
     #[cfg(target_arch = "wasm32")]
-    if p.region.borrow().layer.is_some() {
+    if p.web.borrow().layer.is_some() {
         return None;
     }
     let (px, _) = p.image.as_ref()?;
