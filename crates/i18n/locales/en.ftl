@@ -947,7 +947,7 @@ sign-help = Sign
 # The Sign popover, as the screen reader names it: the saved signatures.
 sign-signatures = Signatures
 # Hint while placing a signature.
-sign-click-where = Click to place · Esc to cancel
+sign-click-where = Click where the signature goes
 # A saved signature, as the screen reader names it.
 sign-signature-n = Signature { $n }
 # Its tooltip.
