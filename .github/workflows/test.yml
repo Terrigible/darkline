@@ -4,6 +4,10 @@ name: Test suite
 # Never runs on PRs or pushes to dev.
 on:
   workflow_dispatch:
+    inputs:
+      revision:
+        description: Optional branch or commit to test with this workflow
+        type: string
   workflow_call:
 
 permissions:
@@ -24,13 +28,14 @@ env:
 jobs:
   test-linux:
     name: Tests (Linux release)
-    runs-on: blacksmith-8vcpu-ubuntu-2404
-    timeout-minutes: 45
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     env:
       RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.revision }}
           persist-credentials: false
       # mold is pinned to the noble archive build; apt checks it against Ubuntu's signed index.
       - name: Install Linux build dependencies
@@ -48,6 +53,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: "test-linux-release-v1"
+          save-if: ${{ !inputs.revision }}
           cache-on-failure: true
       - name: Tests (release)
         run: cargo test --locked --workspace --release
