@@ -80,7 +80,7 @@ impl Overlay {
         }
     }
 
-    pub(super) fn update(&mut self, viewport: [f32; 4], paper: [f32; 4], size: [f32; 2], at: Point, cursor: bool, find: bool) {
+    pub(super) fn update(&mut self, viewport: [f32; 4], paper: [f32; 4], size: [f32; 2], at: Point, cursor: bool, needs_hover: bool) {
         let [x, y, w, h] = viewport;
         let [left, top, width, height] = paper;
         let [hw, hh] = size.map(|v| v * 0.5);
@@ -97,7 +97,7 @@ impl Overlay {
         }
         (self.viewport, self.size, self.paper) = (viewport, size, paper);
         // Only skip Rune while page, cursor, scroll bars and hint stay the same.
-        self.safe = if find || (!cursor && self.layer.is_none()) {
+        self.safe = if needs_hover || (!cursor && self.layer.is_none()) {
             Rect::EMPTY
         } else if cursor {
             Rect::new(left.max(0.0) + hw.ceil(), top.max(0.0) + hh.ceil(),

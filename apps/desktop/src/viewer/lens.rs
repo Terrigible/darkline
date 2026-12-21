@@ -127,12 +127,20 @@ fn slot(side: Option<usize>) -> usize {
     }
 }
 
+pub(super) fn mode(s: &App) -> u8 {
+    crate::plugins::lens(s)
+        .filter(|(package, _)| reader_plugins::page_lens(package))
+        .map_or(0, |(_, lens)| lens)
+}
+
+pub(super) fn follows_pointer(mode: u8) -> bool {
+    matches!(mode, 2 | 4)
+}
+
 /// Keep the active lens in step with the plugins: clear all cached pixels and cursor
 /// state on disable, and drop pointer-bound tiles when the mode changes.
 pub(super) fn sync(s: &App) {
-    let mode = crate::plugins::lens(s)
-        .filter(|(package, _)| reader_plugins::page_lens(package))
-        .map_or(0, |(_, lens)| lens);
+    let mode = mode(s);
     let old = ACTIVE.load(Ordering::Relaxed);
     if old == mode {
         return;
@@ -157,8 +165,7 @@ pub(super) fn active() -> u8 {
 /// The pointer moved over a pane. Dynamic lenses rebuild with the new cursor; static
 /// lenses and a disabled lens do no work. Returns whether the view must rebuild.
 pub(super) fn pointer(side: Option<usize>, x: f32, y: f32) -> bool {
-    let mode = ACTIVE.load(Ordering::Relaxed);
-    if !matches!(mode, 2 | 4) || !x.is_finite() || !y.is_finite() {
+    if !follows_pointer(active()) || !x.is_finite() || !y.is_finite() {
         return false;
     }
     let mut st = state();
@@ -396,7 +403,7 @@ fn classify(mode: u8, tile: &LensTile<'_>, g: &Geom) -> Option<(u8, bool)> {
 
 fn transform(mode: u8, g: &Geom, tile: &LensTile<'_>, src: &[u8], out: &mut [u8], w: usize, h: usize) {
     let stride = w * 4;
-    let needs_pos = matches!(mode, 2 | 4);
+    let needs_pos = follows_pointer(mode);
     for y in 0..h {
         let sy = tile.shown.y as f32 + y as f32 + 0.5;
         for x in 0..w {

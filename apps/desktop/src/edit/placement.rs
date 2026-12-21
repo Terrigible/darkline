@@ -157,7 +157,7 @@ pub fn poll(s: &mut App) -> bool {
         });
     }
     #[cfg(target_arch = "wasm32")]
-    let viewport = web::viewport(s);
+    let (viewport, needs_hover) = (web::viewport(s), crate::viewer::needs_hover(s, page));
     let Some(p) = &mut s.edit.placement.preview else { return changed };
     let Some((px, dims)) = &p.image else { return changed };
 
@@ -184,7 +184,7 @@ pub fn poll(s: &mut App) -> bool {
         if changed {
             web.set_image((!fits).then_some(px));
         }
-        web.update(viewport, paper, extent, at, p.cursor.is_some(), s.search_open);
+        web.update(viewport, paper, extent, at, p.cursor.is_some(), needs_hover);
         let over_hint = paper[1] + y as f32 * z + extent[1] >= viewport[3] - web::HINT_ROW;
         changed |= std::mem::replace(&mut p.over_hint, over_hint) != over_hint;
         if web.layer.is_some() {

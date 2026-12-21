@@ -383,6 +383,20 @@ fn pointer_page(s: &App, p: &PointerEvent) -> Option<(usize, Point, f32)> {
     Some((page, pt, v.layout.zoom))
 }
 
+// Only crosshairs follow the pointer. Static previews must not keep replacing
+// the proposal shown by the host's review controls.
+pub(crate) fn crosshairs(s: &App, page: usize) -> impl Iterator<Item = (usize, &super::Entry)> {
+    s.plugins.entries.iter().enumerate().filter(move |(_, entry)| {
+        entry.enabled
+            && entry.fault.is_none()
+            && entry.package.manifest.has(Capability::PageOverlay)
+            && entry_page(entry).is_none_or(|p| p == page as u64 + 1)
+            && entry.frame.as_ref().is_some_and(|frame| {
+                frame.effects.overlays.iter().any(|v| v.get("kind").and_then(Value::as_str) == Some("crosshair"))
+            })
+    })
+}
+
 /// Send the pointer (snapped to the page query's nearest vertex) to enabled overlay plugins.
 /// Returns true when an overlay plugin took it.
 pub(crate) fn hover(s: &mut App, p: &PointerEvent, _tx: &mut Tx) -> bool {
@@ -390,17 +404,7 @@ pub(crate) fn hover(s: &mut App, p: &PointerEvent, _tx: &mut Tx) -> bool {
         return false;
     };
     let mut updates: Vec<(usize, f32, f32)> = Vec::new();
-    for (index, entry) in s.plugins.entries.iter().enumerate() {
-        if !entry.enabled
-            || entry.fault.is_some()
-            // Only crosshairs follow the pointer. Static previews must not keep
-            // replacing the proposal shown by the host's review controls.
-            || !entry.frame.as_ref().is_some_and(|frame|frame.effects.overlays.iter().any(|v|v.get("kind").and_then(Value::as_str)==Some("crosshair")))
-            || !entry.package.manifest.has(Capability::PageOverlay)
-            || entry_page(entry).is_some_and(|p| p != page as u64 + 1)
-        {
-            continue;
-        }
+    for (index, entry) in crosshairs(s, page) {
         let snap = snapped(entry, pt, zoom);
         let (x, y) = (snap.x, snap.y);
         let changed = entry

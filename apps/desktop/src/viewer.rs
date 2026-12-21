@@ -13,6 +13,12 @@ use std::sync::OnceLock;
 
 mod lens;
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn needs_hover(s: &App, page: usize) -> bool {
+    // Placement polls before the view syncs the lens, so read the current plugin frame.
+    s.search_open || lens::follows_pointer(lens::mode(s)) || crate::plugins::overlay::crosshairs(s, page).next().is_some()
+}
+
 /// The ground around the pages follows the window appearance.
 fn canvas(k: &Kit, dark: bool, theme: PageTheme) -> Color {
     if dark && theme == PageTheme::Original { k.c.bg_base } else { k.c.layer_02 }
