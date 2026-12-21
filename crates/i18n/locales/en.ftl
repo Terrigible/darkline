@@ -1051,7 +1051,7 @@ stamps-mine = Mine
 # The popover's last button.
 stamps-new = New stamp…
 # The pill over the pages while a stamp waits to be placed.
-stamps-click-where = Click to place · Return to center · Esc to cancel
+stamps-click-where = Click where the stamp goes, or press Return for the middle of the page
 # A placed stamp as the screen reader names it; $words are its words or its name.
 stamps-named = Stamp: { $words }
 # A library cell's tooltip.
