@@ -105,6 +105,37 @@ fn show_landed(tiles: &mut HashMap<TileKey, Shown>, renderer: &PageRenderer, sho
     reader_rune_view::tiles::show_landed(tiles, renderer, show, wanted, budget, more, hook)
 }
 
+// A small edit on blank paper can otherwise grow Rune's CPU atlas by 2 MiB on the click frame.
+fn ink_patch(px: &rune::Pixels, theme: PageTheme) -> Option<(u32, u32, rune::Pixels)> {
+    px.with_rgba(|w, h, rgba| {
+        let (w, h) = (w as usize, h as usize);
+        if w == 0 || h == 0 { return None; }
+        let paper = theme.paper();
+        let blank = paper.repeat(w);
+        let rows = rgba.chunks_exact(w * 4);
+        // Leave a pixel of paper for linear filtering at the edges.
+        let y = rows.clone().position(|r| r != blank)?.saturating_sub(1);
+        let end = h - rows.rev().position(|r| r != blank)?.saturating_sub(1);
+        if end - y > h / 2 { return None; }
+        let rows = rgba[y * w * 4..end * w * 4].chunks_exact(w * 4);
+        let (mut x, mut right) = (w, 0);
+        for row in rows.clone() {
+            let pixels = row.as_chunks::<4>().0;
+            x = pixels[..x].iter().position(|p| *p != paper).unwrap_or(x);
+            if let Some(i) = pixels[right..].iter().rposition(|p| *p != paper) {
+                right += i + 1;
+            }
+        }
+        x = x.saturating_sub(1);
+        right = (right + 1).min(w);
+        let mut data = Vec::with_capacity((right - x) * (end - y) * 4);
+        for row in rows {
+            data.extend_from_slice(&row[x * 4..right * 4]);
+        }
+        Some((x as u32, y as u32, rune::Pixels::from_rgba((right - x) as u32, (end - y) as u32, data)))
+    })?
+}
+
 /// Lets go of every shown tile (a relayout, another tab or pane), giving back what can be.
 pub fn let_go(s: &mut App) {
     for (k, sh) in std::mem::take(&mut s.staged) {
@@ -380,7 +411,10 @@ fn sync_view(s: &mut App, uncapped_grid: bool, uncovered: Option<&mut Vec<TileKe
         let pending: HashSet<_> = stale.iter()
             .filter(|k| s.staged.get(k).is_none_or(|sh| sh.provisional) && !s.renderer.failed(k))
             .map(|k| (k.doc, k.page)).collect();
-        for (k, tile) in s.staged.extract_if(|k, _| !pending.contains(&(k.doc, k.page))) {
+        for (k, mut tile) in s.staged.extract_if(|k, _| !pending.contains(&(k.doc, k.page))) {
+            if matches!(k.kind, TileKind::Tile { .. }) && s.tiles.get(&k).is_some_and(|old| old.px.is_none()) {
+                tile.patch = tile.px.as_ref().and_then(|px| ink_patch(px, k.theme));
+            }
             s.tiles.insert(k, tile);
             changed = true;
         }

@@ -130,7 +130,7 @@ pub fn sync(s: &mut App, doc: &Document) -> bool {
             px.set(t.bitmap.width, t.bitmap.height, t.bitmap.data.clone());
             px
         });
-        s.edit.thumbs.insert(k, Shown { px, solid, provisional: false, x: 0, y: 0, w: t.bitmap.width, h: t.bitmap.height, lent: None });
+        s.edit.thumbs.insert(k, Shown { patch: None, px, solid, provisional: false, x: 0, y: 0, w: t.bitmap.width, h: t.bitmap.height, lent: None });
         changed = true;
     }
     changed

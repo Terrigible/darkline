@@ -10,10 +10,13 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// A bitmap the view shows, and where it sits on its page (pixels at its own scale).
+#[derive(Clone)]
 pub struct Shown {
     /// The pixels, or none for a tile of one colour (`solid`), drawn as a filled rectangle.
     pub px: Option<Pixels>,
     pub solid: Color,
+    /// Ink on otherwise blank paper, at its pixel offset. Lenses and the renderer's cache still use the full tile.
+    pub patch: Option<(u32, u32, Pixels)>,
     /// From another zoom's display list; replaced when the exact tile lands.
     pub provisional: bool,
     pub x: u32,
@@ -120,7 +123,7 @@ pub fn show_landed(
         let lent = moved.is_some().then(|| t.clone());
         let solid = solid_color(t.solid);
         if t.solid.is_some() {
-            tiles.insert(*k, Shown { px: None, solid, provisional: t.provisional(), x: t.x, y: t.y, w: t.bitmap.width, h: t.bitmap.height, lent });
+            tiles.insert(*k, Shown { patch: None, px: None, solid, provisional: t.provisional(), x: t.x, y: t.y, w: t.bitmap.width, h: t.bitmap.height, lent });
             changed = true;
             continue;
         }
@@ -131,14 +134,14 @@ pub fn show_landed(
                 buf[y * TILE as usize * 4..y * TILE as usize * 4 + w * 4].copy_from_slice(&t.bitmap.data[y * w * 4..(y + 1) * w * 4]);
             }
             let px = Pixels::from_rgba(TILE, TILE, buf);
-            tiles.insert(*k, Shown { px: Some(px), solid, provisional: t.provisional(), x: t.x, y: t.y, w: TILE, h: TILE, lent: None });
+            tiles.insert(*k, Shown { patch: None, px: Some(px), solid, provisional: t.provisional(), x: t.x, y: t.y, w: TILE, h: TILE, lent: None });
             continue;
         }
         let px = Pixels::from_rgba(t.bitmap.width, t.bitmap.height, moved.unwrap_or_else(|| t.bitmap.data.clone()));
         if let Some(log) = trace_log {
             log(k, &t);
         }
-        tiles.insert(*k, Shown { px: Some(px), solid, provisional: t.provisional(), x: t.x, y: t.y, w: t.bitmap.width, h: t.bitmap.height, lent });
+        tiles.insert(*k, Shown { patch: None, px: Some(px), solid, provisional: t.provisional(), x: t.x, y: t.y, w: t.bitmap.width, h: t.bitmap.height, lent });
         changed = true;
     }
     changed

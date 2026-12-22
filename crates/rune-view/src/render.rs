@@ -39,6 +39,11 @@ fn bitmap_lensed(key: &TileKey, s: &Shown, zoom: f32, lens: Option<LensDraw<'_>>
         TileKind::Preview => "preview".into(),
     };
     let e = el().key(name).absolute(s.x as f32 * k, s.y as f32 * k).size(s.w as f32 * k, s.h as f32 * k);
+    if lens.is_none() && let Some((x, y, px)) = &s.patch {
+        let (w, h) = px.size();
+        let ink = el().absolute(*x as f32 * k, *y as f32 * k).size(w as f32 * k, h as f32 * k).pixels(px);
+        return e.fill(solid_color(Some(key.theme.paper()))).child(ink);
+    }
     show_lensed(e, key, s, lens)
 }
 

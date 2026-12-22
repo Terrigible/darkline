@@ -879,7 +879,7 @@ pub(crate) fn show(s: &mut App, i: usize) {
             for (k, sh) in moved {
                 // Pixels are shared handles: a duplicated page shows the same ones twice.
                 for &p in to.get(&(k.page as usize)).into_iter().flatten() {
-                    map.insert(TileKey { doc: n, page: p as u32, ..k }, Shown { px: sh.px.clone(), lent: sh.lent.clone(), ..sh });
+                    map.insert(TileKey { doc: n, page: p as u32, ..k }, sh.clone());
                 }
                 // Not lent: a lent tile isn't rendered again (`tiles::sync`), and these are the
                 // page as it was, to be replaced (the edit never showed until the page was let go).
@@ -2152,13 +2152,13 @@ mod tests {
         let old_id = s.tabs[0].doc.as_ref().unwrap().id();
         assert_eq!(s.tabs[0].view.layout.len(), 1);
         let stale_key = TileKey::preview(old_id, 0, 1.0);
-        s.tiles.insert(stale_key, Shown { px: None, solid: rune::Color::WHITE, provisional: false, x: 0, y: 0, w: 1, h: 1, lent: None });
-        s.edit.thumbs.insert(stale_key, Shown { px: None, solid: rune::Color::WHITE, provisional: false, x: 0, y: 0, w: 1, h: 1, lent: None });
+        s.tiles.insert(stale_key, Shown { patch: None, px: None, solid: rune::Color::WHITE, provisional: false, x: 0, y: 0, w: 1, h: 1, lent: None });
+        s.edit.thumbs.insert(stale_key, Shown { patch: None, px: None, solid: rune::Color::WHITE, provisional: false, x: 0, y: 0, w: 1, h: 1, lent: None });
         s.prefetched.insert((old_id, 0));
         super::apply(&mut s, Op::Rotate { pages: vec![0], degrees: 90, absolute: false }).unwrap();
         let edited_id = s.tabs[0].doc.as_ref().unwrap().id();
         let edited_key = TileKey::preview(edited_id, 0, 1.0);
-        s.tiles.insert(edited_key, Shown { px: None, solid: rune::Color::WHITE, provisional: false, x: 0, y: 0, w: 1, h: 1, lent: None });
+        s.tiles.insert(edited_key, Shown { patch: None, px: None, solid: rune::Color::WHITE, provisional: false, x: 0, y: 0, w: 1, h: 1, lent: None });
 
         // Another app overwrites the file with a 2-page PDF.
         std::fs::write(&path, two_page_pdf()).unwrap();
