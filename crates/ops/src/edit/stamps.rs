@@ -316,8 +316,8 @@ fn num(v: f32) -> String {
     s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
-fn path(s: &mut String, segs: &[Seg], h: f32) {
-    let p = |q: [f32; 2]| format!("{} {}", num(q[0]), num(h - q[1]));
+fn path(s: &mut String, segs: &[Seg], dx: f32, h: f32) {
+    let p = |q: [f32; 2]| format!("{} {}", num(q[0] + dx), num(h - q[1]));
     for seg in segs {
         let _ = match seg {
             Seg::M(q) => write!(s, "{} m ", p(*q)),
@@ -370,7 +370,7 @@ pub fn draw(look: &Look) -> Result<Drawn> {
                 let base = y + size * 0.82;
                 let (segs, w) = outline(l, size, base, &mut faces)?;
                 width = width.max(w);
-                parts.push((segs, w, i));
+                parts.push((segs, w));
                 y += size * 1.05 + GAP;
             }
             let frame = if *border == Border::None { 0.0 } else { LINE };
@@ -379,20 +379,9 @@ pub fn draw(look: &Look) -> Result<Drawn> {
             let [r, g, b] = color.map(|c| num(c.clamp(0.0, 1.0)));
             let mut s = String::new();
             let _ = writeln!(s, "{r} {g} {b} rg {r} {g} {b} RG");
-            for (segs, lw, _) in &parts {
-                // Each line centred.
-                let dx = (w - lw) / 2.0;
-                let moved: Vec<Seg> = segs
-                    .iter()
-                    .map(|sg| match *sg {
-                        Seg::M(p) => Seg::M([p[0] + dx, p[1]]),
-                        Seg::L(p) => Seg::L([p[0] + dx, p[1]]),
-                        Seg::C(a, b, c) => Seg::C([a[0] + dx, a[1]], [b[0] + dx, b[1]], [c[0] + dx, c[1]]),
-                        Seg::Z => Seg::Z,
-                    })
-                    .collect();
-                if !moved.is_empty() {
-                    path(&mut s, &moved, h);
+            for (segs, lw) in parts {
+                if !segs.is_empty() {
+                    path(&mut s, &segs, (w - lw) / 2.0, h);
                     s.push_str("f\n");
                 }
             }
@@ -414,17 +403,12 @@ pub fn draw(look: &Look) -> Result<Drawn> {
             Ok(Drawn { size: [w, h], content: s, image: None, opacity: None })
         }
         Look::Image { png, opacity, .. } => {
-            let (pw, ph, _) = sign::decode_png(png)?;
+            let (pw, ph, rgba) = sign::decode_png(png)?;
             // At 150 dpi, as a signature's image starts, at most 220 points wide.
             let k = (72.0 / 150.0f32).min(220.0 / pw as f32);
             let size = [pw as f32 * k, ph as f32 * k];
-            let sig = sign::Signature { ink: sign::Ink::Image { png: png.clone() }, size, color: [0.0; 3] };
-            let (content, image) = sign::content(&sig)?;
-            let image = image.map(|o| match o {
-                Obj::Stream(s) => *s,
-                _ => unreachable!(),
-            });
-            Ok(Drawn { size, content, image, opacity: (*opacity < 1.0).then_some(*opacity) })
+            let (content, image) = sign::image_content((pw, ph, rgba), size);
+            Ok(Drawn { size, content, image: Some(image), opacity: (*opacity < 1.0).then_some(*opacity) })
         }
     }
 }
@@ -509,10 +493,14 @@ pub fn add(d: &mut EditDoc, page: usize, center: [f64; 2], width: f64, angle: f6
     if !(width.is_finite() && width > 0.0 && angle.is_finite() && center.iter().all(|v| v.is_finite())) {
         return Err(invalid("a stamp needs a place, a size and an angle"));
     }
-    let drawn = draw(look)?;
+    add_drawn(d, page, center, width, angle, look, &draw(look)?, author, id, date)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn add_drawn(d: &mut EditDoc, page: usize, center: [f64; 2], width: f64, angle: f64, look: &Look, drawn: &Drawn, author: &str, id: &str, date: &str) -> Result<Ref> {
     let pr = d.page(page)?;
     let g = PageGeom::of(d, pr);
-    let ap = appearance(d, &drawn, angle, g.rotate);
+    let ap = appearance(d, drawn, angle, g.rotate);
     let apr = d.add(ap);
     let size = [drawn.size[0] as f64, drawn.size[1] as f64];
     let k = width / size[0];
@@ -788,30 +776,10 @@ pub fn set_opacity(d: &mut EditDoc, page: usize, annot: Ref, opacity: f64, date:
 /// pictures and what placing shows.
 pub fn render(look: &Look, height: u32) -> Result<(u32, u32, Vec<u8>)> {
     let drawn = draw(look)?;
-    let (w, h) = (drawn.size[0] as f64, drawn.size[1] as f64);
-    let objs = [
-        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
-        format!("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 {w:.2} {h:.2}] >>"),
-        "<< /Type /Page /Parent 2 0 R >>".into(),
-    ];
-    let mut out = b"%PDF-1.7\n".to_vec();
-    let mut offs = Vec::new();
-    for (i, o) in objs.iter().enumerate() {
-        offs.push(out.len());
-        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
-    }
-    let x = out.len();
-    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f\r\n", objs.len() + 1).as_bytes());
-    for o in offs {
-        out.extend_from_slice(format!("{o:010} 00000 n\r\n").as_bytes());
-    }
-    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
-    let mut d = super::open(std::sync::Arc::new(crate::Bytes::Owned(out)), None, None)?;
-    add(&mut d, 0, [w / 2.0, h / 2.0], w, 0.0, look, "", "preview", "D:20260101000000Z")?;
-    let doc = reader_core::Document::from_bytes(d.to_bytes(&Default::default())?, None)?;
-    let mut req = reader_core::RenderRequest::page(0, height as f32 / h as f32);
-    req.background = [0, 0, 0, 0];
-    let b = doc.render(&req, &reader_core::CancelToken::new())?;
+    let [w, h] = drawn.size.map(f64::from);
+    let b = super::render_preview([w, h], height, [0; 4], |d| {
+        add_drawn(d, 0, [w / 2.0, h / 2.0], w, 0.0, look, &drawn, "", "preview", "D:20260101000000Z")
+    })?;
     Ok((b.width, b.height, b.data))
 }
 

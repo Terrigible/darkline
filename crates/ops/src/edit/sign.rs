@@ -328,6 +328,25 @@ fn num(v: f32) -> String {
     s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
+pub(super) fn image_content((w, ih, rgba): (u32, u32, Vec<u8>), [width, height]: [f32; 2]) -> (String, StreamObj) {
+    let rgb: Vec<u8> = rgba.as_chunks::<4>().0.iter().flat_map(|c| [c[0], c[1], c[2]]).collect();
+    let alpha: Vec<u8> = rgba.as_chunks::<4>().0.iter().map(|c| c[3]).collect();
+    let image = |cs: &[u8], data: &[u8]| {
+        let mut d = Dict::new();
+        d.set("Type", Obj::name(b"XObject"));
+        d.set("Subtype", Obj::name(b"Image"));
+        d.set("Width", Obj::Int(w as i64));
+        d.set("Height", Obj::Int(ih as i64));
+        d.set("ColorSpace", Obj::name(cs));
+        d.set("BitsPerComponent", Obj::Int(8));
+        d.set("Filter", Obj::name(b"FlateDecode"));
+        StreamObj { dict: d, data: Data::Bytes(crate::pdf::write::deflate(data, 6).into()) }
+    };
+    let mut im = image(b"DeviceRGB", &rgb);
+    im.dict.set("SMask", Obj::Stream(Box::new(image(b"DeviceGray", &alpha))));
+    (format!("q {} 0 0 {} 0 0 cm /Im0 Do Q\n", num(width), num(height)), im)
+}
+
 /// The appearance's content, in its box (PDF y up), and the image it draws, if any.
 pub(crate) fn content(sig: &Signature) -> Result<(String, Option<Obj>)> {
     let h = sig.size[1];
@@ -367,24 +386,8 @@ pub(crate) fn content(sig: &Signature) -> Result<(String, Option<Obj>)> {
             Ok((s, None))
         }
         Ink::Image { png } => {
-            let (w, ih, rgba) = decode_png(png)?;
-            let rgb: Vec<u8> = rgba.as_chunks::<4>().0.iter().flat_map(|c| [c[0], c[1], c[2]]).collect();
-            let alpha: Vec<u8> = rgba.as_chunks::<4>().0.iter().map(|c| c[3]).collect();
-            let image = |cs: &[u8], data: &[u8]| {
-                let mut d = Dict::new();
-                d.set("Type", Obj::name(b"XObject"));
-                d.set("Subtype", Obj::name(b"Image"));
-                d.set("Width", Obj::Int(w as i64));
-                d.set("Height", Obj::Int(ih as i64));
-                d.set("ColorSpace", Obj::name(cs));
-                d.set("BitsPerComponent", Obj::Int(8));
-                d.set("Filter", Obj::name(b"FlateDecode"));
-                StreamObj { dict: d, data: Data::Bytes(crate::pdf::write::deflate(data, 6).into()) }
-            };
-            let mut im = image(b"DeviceRGB", &rgb);
-            im.dict.set("SMask", Obj::Stream(Box::new(image(b"DeviceGray", &alpha))));
-            let _ = writeln!(s, "q {} 0 0 {} 0 0 cm /Im0 Do Q", num(sig.size[0]), num(h));
-            Ok((s, Some(Obj::Stream(Box::new(im)))))
+            let (body, image) = image_content(decode_png(png)?, sig.size);
+            Ok((body, Some(Obj::Stream(Box::new(image)))))
         }
     }
 }
@@ -480,27 +483,9 @@ pub fn set_rect(d: &mut EditDoc, page: usize, annot: Ref, rect: [f64; 4], date: 
 
 /// `sig` drawn on its own, `height` pixels tall (RGBA, on white): what it looks like placed.
 pub fn render(sig: &Signature, height: u32) -> Result<(u32, u32, Vec<u8>)> {
-    let (w, h) = (sig.size[0] as f64, sig.size[1] as f64);
-    let objs = [
-        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
-        format!("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 {w:.2} {h:.2}] >>"),
-        "<< /Type /Page /Parent 2 0 R >>".into(),
-    ];
-    let mut out = b"%PDF-1.7\n".to_vec();
-    let mut offs = Vec::new();
-    for (i, o) in objs.iter().enumerate() {
-        offs.push(out.len());
-        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
-    }
-    let x = out.len();
-    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f\r\n", objs.len() + 1).as_bytes());
-    for o in offs {
-        out.extend_from_slice(format!("{o:010} 00000 n\r\n").as_bytes());
-    }
-    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
-    let mut d = super::open(std::sync::Arc::new(crate::Bytes::Owned(out)), None, None)?;
-    add(&mut d, 0, [0.0, 0.0, w, h], sig, "preview", "D:20260101000000Z")?;
-    let doc = reader_core::Document::from_bytes(d.to_bytes(&Default::default())?, None)?;
-    let b = doc.render(&reader_core::RenderRequest::page(0, height as f32 / h as f32), &reader_core::CancelToken::new())?;
+    let [w, h] = sig.size.map(f64::from);
+    let b = super::render_preview([w, h], height, [255; 4], |d| {
+        add(d, 0, [0.0, 0.0, w, h], sig, "preview", "D:20260101000000Z")
+    })?;
     Ok((b.width, b.height, b.data))
 }

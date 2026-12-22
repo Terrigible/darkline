@@ -164,6 +164,18 @@ pub fn blank_pdf(w: f64, h: f64) -> Vec<u8> {
     out
 }
 
+// Draw the same annotation as placement without saving and reopening the edited PDF.
+fn render_preview(
+    [w, h]: [f64; 2], height: u32, background: [u8; 4], add: impl FnOnce(&mut EditDoc) -> Result<Ref>,
+) -> Result<reader_core::Bitmap> {
+    let mut d = open(Arc::new(Bytes::Owned(blank_pdf(w, h))), None, None)?;
+    add(&mut d)?;
+    let doc = d.engine_document(0)?.with_overlay(d.overlay()?)?;
+    let mut req = reader_core::RenderRequest::page(0, height as f32 / h as f32);
+    req.background = background;
+    doc.render(&req, &reader_core::CancelToken::new())
+}
+
 pub(crate) fn rect_of(doc: &EditDoc, o: &Obj) -> Option<[f64; 4]> {
     let a = doc.resolve(o);
     let v: Vec<f64> = a.as_array()?.iter().filter_map(|x| doc.resolve(x).as_f64()).collect();
