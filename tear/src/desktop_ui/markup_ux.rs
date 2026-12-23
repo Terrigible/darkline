@@ -463,7 +463,13 @@ fn edge_drag(rt: &mut Rt, down: bool, depth: i8, back: bool, fast: bool, planted
     let (page, at) = {
         let t = rt.state.tab().ok_or("no tab")?;
         let (p, pt) = t.view.layout.to_page(reader_core::Point::new(t.view.scroll[0] + vp[2] / 2.0, t.view.scroll[1] + vp[3] / 2.0));
-        (p, [45.0, pt.y as f64])
+        // A wide box pasted from the other tab can cover the middle of the narrower page.
+        // Start on a nearby line of the fixture so the drag selects text instead of moving it.
+        let doc = t.doc.as_ref().ok_or("no document")?;
+        let y = [pt.y, pt.y - 56.0, pt.y + 56.0].into_iter()
+            .find(|&y| y >= 0.0 && y <= t.view.layout.sizes[p].h && doc.annot_at(p, [45.0, y]).is_none())
+            .ok_or("no clear line for the edge drag")?;
+        (p, [45.0, y as f64])
     };
     let (cx, cy) = window_at(rt, page, at)?;
     let edge = if down { vp[1] + vp[3] } else { vp[1] };
