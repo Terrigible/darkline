@@ -46,9 +46,6 @@ const FRAME_BUDGET_US: u128 = 8_000;
 const SETTLE: Duration = Duration::from_millis(80);
 /// How long a page either side of the view waits before it is recognised (desktop only).
 const NEIGHBOUR_DWELL: Duration = Duration::from_millis(500);
-/// The machine's state (`config::state`, `state:v1` in the browser): the download offer was
-/// dismissed, so passive viewing stays quiet across reloads (an explicit action asks again).
-const DISMISSED: &str = "ocr-download-dismissed";
 
 pub struct Ocr {
     state: HashMap<(u64, usize), State>,
@@ -180,15 +177,16 @@ enum Bridge {
     Failed,
 }
 
+/// Whether the models may come: as on the desktop, once a scanned page is met, with nothing to
+/// ask (the download's pill says how far it is, and its Cancel stops it).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Consent {
-    /// Nothing has been asked yet: `checkCached` answers first.
+    /// The bridge hasn't been asked yet: `checkCached` answers first.
     Unknown,
     Checking,
-    Estimating,
-    Ask,
     Granted,
-    /// The person dismissed the download for this session; an explicit action asks again.
+    /// The person cancelled the download: not again by itself this session; an explicit action
+    /// (Recognise all pages, the find bar's Recognise text, Save searchable PDF, Try again) starts it.
     Dismissed,
 }
 
@@ -261,10 +259,6 @@ struct Web {
     bridge: Bridge,
     profile: Profile,
     consent: Consent,
-    /// `config::state`'s dismissal was read (`load_dismissed`): a reload's first ask reads it
-    /// once, and from then the in-memory consent rules.
-    dismissed_loaded: bool,
-    bytes: u64,
     download: Option<(u64, u64)>,
     prepare: Prepare,
     prepare_gen: u64,
@@ -295,8 +289,6 @@ impl Default for Web {
             bridge: Bridge::Idle,
             profile: Profile::desktop(),
             consent: Consent::Unknown,
-            dismissed_loaded: false,
-            bytes: 0,
             download: None,
             prepare: Prepare::Idle,
             prepare_gen: 0,
@@ -382,20 +374,14 @@ impl Web {
 
 
 impl Ocr {
-    /// Read the persisted dismissal once. A consent still unknown after a reload becomes the one
-    /// that was dismissed, so a scanned page met by scrolling doesn't ask again.
-    fn load_dismissed(&mut self) {
-        if self.web.dismissed_loaded {
-            return;
-        }
-        self.web.dismissed_loaded = true;
-        if self.web.consent == Consent::Unknown && crate::config::state().get::<bool>(DISMISSED) == Some(true) {
-            self.web.consent = Consent::Dismissed;
+    /// The person asked for recognition: a download they cancelled may start again.
+    fn asked(&mut self) {
+        if self.web.consent == Consent::Dismissed {
+            self.web.consent = Consent::Unknown;
         }
     }
 
     fn ensure_bridge(&mut self) {
-        self.load_dismissed();
         match self.web.bridge {
             Bridge::Idle => {
                 self.web.bridge = Bridge::Loading;
@@ -411,18 +397,13 @@ impl Ocr {
         reader_ocr_check_cached("tiny");
     }
 
-    fn ask_estimate(&mut self) {
-        self.web.consent = Consent::Estimating;
-        reader_ocr_estimate("tiny");
-    }
-
     fn start_prepare(&mut self) {
         if self.web.prepare != Prepare::Idle {
             return;
         }
         self.web.prepare_gen += 1;
         self.web.prepare = Prepare::Running;
-        self.web.download = Some((0, self.web.bytes));
+        self.web.download = Some((0, 0));
         reader_ocr_prepare("tiny", self.web.prepare_gen as f64);
     }
     fn event(&mut self, event: &Value, changed: &mut Vec<(u64, usize)>) {
@@ -447,17 +428,13 @@ impl Ocr {
                 }
             }
             "cached" => {
-                if event["cached"].as_bool().unwrap_or(false) {
-                    self.web.consent = Consent::Granted;
-                    self.web.prepare = Prepare::Ready;
-                } else {
-                    self.ask_estimate();
+                if self.web.consent != Consent::Checking {
+                    return;
                 }
-            }
-            "estimate" => {
-                self.web.bytes = event["bytes"].as_u64().unwrap_or(0);
-                if self.web.consent == Consent::Estimating {
-                    self.web.consent = Consent::Ask;
+                // Not kept yet: `drive` starts the download, its pill the only word of it.
+                self.web.consent = Consent::Granted;
+                if event["cached"].as_bool().unwrap_or(false) {
+                    self.web.prepare = Prepare::Ready;
                 }
             }
             "progress" => {
@@ -607,60 +584,67 @@ impl Ocr {
 
 /// Ask for the pages on screen (the centre first), then, after a dwell, the ones either side.
 pub fn visible(s: &mut App, doc: &Document, vis: std::ops::Range<usize>) {
-    s.ocr.load_dismissed();
-    if vis.is_empty() {
-        return;
-    }
     remember(s);
-    let id = doc.id();
-    let doc_gen = s.ocr.web.generation(id);
-    let moved = s.ocr.web.view.as_ref().is_none_or(|view| view.id != id || view.doc_gen != doc_gen || view.range != vis);
-    if moved {
-        s.ocr.web.view_gen += 1;
-        s.ocr.web.view_since = Instant::now();
-        s.ocr.web.p0_gen = 0;
-        s.ocr.web.p1_done = false;
-        let view_gen = s.ocr.web.view_gen;
-        s.ocr.web.view = Some(View { doc: doc.clone(), id, doc_gen, view_gen, range: vis.clone() });
-        // Queued and running pages from the view that moved on go, now that the new view can say
-        // which those are.
-        s.ocr.prune();
-        reader_ocr_later(SETTLE.as_millis() as u32);
-        // The pages either side come due later, when this view has stayed put.
-        reader_ocr_later(NEIGHBOUR_DWELL.as_millis() as u32);
-    }
-    let mut needs = false;
-    let mut unknown = false;
-    for page in vis {
-        match doc.ocr_regions_known(page) {
-            Some(regions) if regions.is_empty() => {
-                s.ocr.state.insert((id, page), State::Nothing);
-            }
-            Some(_) => needs = true,
-            None => {
-                // One page a frame: reading a page's text is 0.2-2 ms, never a whole document.
-                if s.ocr.web.probe_budget {
-                    s.ocr.web.probe_budget = false;
-                    match doc.ocr_regions(page) {
-                        Ok(regions) if regions.is_empty() => {
-                            s.ocr.state.insert((id, page), State::Nothing);
+    s.ocr.view(doc, vis);
+}
+
+impl Ocr {
+    /// [`visible`] for a host without tabs (the touch surface, `src/mobile_web.rs`). Only a page
+    /// that turns out to be a scan loads the bridge: a text PDF fetches nothing.
+    pub(crate) fn view(&mut self, doc: &Document, vis: std::ops::Range<usize>) {
+        if vis.is_empty() {
+            return;
+        }
+        let id = doc.id();
+        let doc_gen = self.web.generation(id);
+        let moved = self.web.view.as_ref().is_none_or(|view| view.id != id || view.doc_gen != doc_gen || view.range != vis);
+        if moved {
+            self.web.view_gen += 1;
+            self.web.view_since = Instant::now();
+            self.web.p0_gen = 0;
+            self.web.p1_done = false;
+            let view_gen = self.web.view_gen;
+            self.web.view = Some(View { doc: doc.clone(), id, doc_gen, view_gen, range: vis.clone() });
+            // Queued and running pages from the view that moved on go, now that the new view can say
+            // which those are.
+            self.prune();
+            reader_ocr_later(SETTLE.as_millis() as u32);
+            // The pages either side come due later, when this view has stayed put.
+            reader_ocr_later(NEIGHBOUR_DWELL.as_millis() as u32);
+        }
+        let mut needs = false;
+        let mut unknown = false;
+        for page in vis {
+            match doc.ocr_regions_known(page) {
+                Some(regions) if regions.is_empty() => {
+                    self.state.insert((id, page), State::Nothing);
+                }
+                Some(_) => needs = true,
+                None => {
+                    // One page a frame: reading a page's text is 0.2-2 ms, never a whole document.
+                    if self.web.probe_budget {
+                        self.web.probe_budget = false;
+                        match doc.ocr_regions(page) {
+                            Ok(regions) if regions.is_empty() => {
+                                self.state.insert((id, page), State::Nothing);
+                            }
+                            Ok(_) => needs = true,
+                            Err(_) => {
+                                self.state.insert((id, page), State::Failed);
+                            }
                         }
-                        Ok(_) => needs = true,
-                        Err(_) => {
-                            s.ocr.state.insert((id, page), State::Failed);
-                        }
+                    } else {
+                        unknown = true;
                     }
-                } else {
-                    unknown = true;
                 }
             }
         }
-    }
-    if unknown {
-        reader_ocr_later(16);
-    }
-    if needs {
-        s.ocr.ensure_bridge();
+        if unknown {
+            reader_ocr_later(16);
+        }
+        if needs {
+            self.ensure_bridge();
+        }
     }
 }
 
@@ -681,12 +665,6 @@ impl Ocr {
         if self.web.prepare == Prepare::Failed { self.web.prepare = Prepare::Idle; }
         self.start_batch(doc, pages, false);
         self.ensure_bridge();
-    }
-
-    pub(crate) fn progress(&self) -> Result<Option<String>, String> {
-        if let Some((_, detail, _)) = &self.web.error { return Err(detail.clone()); }
-        if let Some((loaded,total)) = self.web.download { return Ok(Some(format!("Downloading models: {loaded} / {total} bytes"))); }
-        Ok(self.web.batch.as_ref().map(|b| format!("Recognizing text: {} / {}", b.done, b.total)))
     }
 
     pub(crate) fn advance(&mut self) -> Vec<(u64, usize)> {
@@ -776,7 +754,7 @@ impl Ocr {
         self.enqueue_visible();
         self.enqueue_neighbours();
         let start = Instant::now();
-        loop {
+        'jobs: loop {
             // A page in view never waits behind a batch page already being rendered.
             if self.web.render.as_ref().is_some_and(|render| self.web.queue.iter().any(|job| job.priority < render.job.priority && self.web.alive(job)))
                 && let Some(render) = self.web.render.take()
@@ -796,7 +774,11 @@ impl Ocr {
             let done = {
                 let render = self.web.render.as_mut().expect("a render was just started");
                 while render.next_y < render.height && start.elapsed().as_micros() < FRAME_BUDGET_US {
-                    draw_band(render);
+                    if let Err(error) = draw_band(render) {
+                        let failed = self.web.render.take().expect("the band being drawn");
+                        self.page_failed(&failed.job, error.message);
+                        break 'jobs;
+                    }
                 }
                 render.next_y >= render.height
             };
@@ -855,6 +837,12 @@ impl Ocr {
             };
             if regions.is_empty() {
                 self.state.insert((id, page), State::Nothing);
+                continue;
+            }
+            // Its words came with it (the touch surface carries them over an edit, as
+            // `edit::show` does with `carry`): nothing to recognise again.
+            if let Some(ocr) = doc.ocr_page(page) {
+                self.state.entry((id, page)).or_insert(State::Done(ocr.word_count()));
                 continue;
             }
             // Already recognised, queued or running: nothing to add (a page done before a scroll
@@ -1058,7 +1046,6 @@ impl Ocr {
         }
     }
     fn begin_save(&mut self, doc: Document, snapshot: Option<reader_ops::edit::EditDoc>, source: PathBuf, target: crate::files::Target) {
-        self.load_dismissed();
         self.web.error = None;
         self.web.failed_save = None;
         if self.web.prepare == Prepare::Failed {
@@ -1072,11 +1059,7 @@ impl Ocr {
             self.write_save(save);
             return;
         }
-        if self.web.consent == Consent::Dismissed {
-            // Asked again, from the person's own action: with the size already known, else let
-            // `ensure_bridge` check the cache and fetch the estimate (never a made-up "0 B").
-            self.web.consent = if self.web.bytes > 0 { Consent::Ask } else { Consent::Unknown };
-        }
+        self.asked();
         self.web.pending_save = Some(save);
         self.start_batch(doc, pages, true);
         self.ensure_bridge();
@@ -1147,7 +1130,7 @@ fn plan_scale(size: Size, profile: &Profile) -> f32 {
 }
 
 /// Draw one 128 px band into the page's buffer (over opaque white, so premultiplied is straight).
-fn draw_band(render: &mut Render) {
+fn draw_band(render: &mut Render) -> reader_core::Result<()> {
     let height = (render.height - render.next_y).min(BAND);
     let request = RenderRequest {
         region: Some(PixelRect::new(0, render.next_y, render.width, height)),
@@ -1159,8 +1142,9 @@ fn draw_band(render: &mut Render) {
     let stride = render.width;
     let start = render.next_y as usize * stride as usize * 4;
     let end = start + height as usize * stride as usize * 4;
-    let _ = render.job.doc.render_into(&request, &mut render.buf[start..end], stride, &CancelToken::new());
+    render.job.doc.render_into(&request, &mut render.buf[start..end], stride, &CancelToken::new())?.require_complete(request.page)?;
     render.next_y += height;
+    Ok(())
 }
 
 fn size_scale(render: &Render) -> f32 {
@@ -1198,114 +1182,100 @@ fn build_searchable(doc: &Document, snapshot: Option<&reader_ops::edit::EditDoc>
 // The prompt's states and the actions behind it.
 pub fn web_prompt(s: &App) -> Option<WebOcrPrompt> {
     remember(s);
-    let web = &s.ocr.web;
-    if let Some((kind, detail, details_open)) = &web.error {
-        return Some(WebOcrPrompt::Error { kind: *kind, detail: detail.clone(), details_open: *details_open });
-    }
-    if let Some((loaded, total)) = web.download {
-        return Some(WebOcrPrompt::Downloading { loaded, total });
-    }
-    // Consent always takes precedence over a queued batch (e.g. Recognise all / Save searchable
-    // PDF) so the required Download bar is never hidden behind a stuck batch pill.
-    if web.consent == Consent::Ask {
-        return Some(WebOcrPrompt::Consent { bytes: web.bytes });
-    }
-    if web.saving {
-        return Some(WebOcrPrompt::Saving);
-    }
-    if let Some(batch) = &web.batch
-        && web.consent == Consent::Granted
-        && web.prepare == Prepare::Ready
-    {
-        return Some(WebOcrPrompt::Batch { done: batch.done, total: batch.total, saving: batch.saving });
-    }
-    None
+    s.ocr.prompt()
 }
 
-pub fn accept_download(s: &mut App) {
-    if s.ocr.web.consent == Consent::Ask {
-        s.ocr.web.consent = Consent::Granted;
-    }
-    if s.ocr.web.prepare == Prepare::Failed {
-        s.ocr.web.prepare = Prepare::Idle;
-    }
-    if let Err(e) = crate::config::state().set(DISMISSED, &false) {
-        tracing::warn!("can't clear the dismissed ocr offer: {e:?}");
-    }
-    s.ocr.web.error = None;
-    s.ocr.ensure_bridge();
-    s.ocr.drive();
-    wake();
-}
-
-pub fn dismiss_download(s: &mut App) {
-    if s.ocr.web.consent == Consent::Ask {
-        s.ocr.web.consent = Consent::Dismissed;
-    }
-    s.ocr.web.dismissed_loaded = true;
-    if let Err(e) = crate::config::state().set(DISMISSED, &true) {
-        tracing::warn!("can't keep the dismissed ocr offer: {e:?}");
-    }
-    s.ocr.web.prepare_gen += 1;
-    reader_ocr_cancel_download();
-    s.ocr.web.prepare = Prepare::Idle;
-    s.ocr.web.download = None;
-    s.ocr.cancel_work(true);
-    wake();
-}
-
+/// The download's Cancel: it stops, and doesn't start again by itself this session.
 pub fn cancel_download(s: &mut App) {
-    s.ocr.web.prepare_gen += 1;
-    reader_ocr_cancel_download();
-    s.ocr.web.prepare = Prepare::Idle;
-    s.ocr.web.download = None;
-    if matches!(s.ocr.web.consent, Consent::Ask | Consent::Granted) {
-        s.ocr.web.consent = Consent::Dismissed;
-    }
-    s.ocr.web.dismissed_loaded = true;
-    if let Err(e) = crate::config::state().set(DISMISSED, &true) {
-        tracing::warn!("can't keep the dismissed ocr offer: {e:?}");
-    }
-    s.ocr.cancel_work(true);
-    wake();
+    s.ocr.stop_download();
 }
 
 pub fn cancel_batch(s: &mut App) {
-    s.ocr.cancel_work(true);
-    wake();
+    s.ocr.stop_batch();
 }
 
 pub fn retry_error(s: &mut App) {
-    s.ocr.web.error = None;
-    if s.ocr.web.bridge == Bridge::Failed {
-        s.ocr.web.bridge = Bridge::Idle;
-    }
-    if s.ocr.web.prepare == Prepare::Failed {
-        s.ocr.web.prepare = Prepare::Idle;
-    }
-    if let Some(save) = s.ocr.web.failed_save.take() {
-        s.ocr.resume_save(save);
-    } else {
-        let batch = s.ocr.web.batch.as_ref().map(|batch| (batch.doc, batch.pages.clone(), batch.saving));
-        if let Some((id, pages, saving)) = batch
-            && let Some(doc) = s.tab().and_then(|tab| tab.doc.clone()).filter(|doc| doc.id() == id)
-        {
-            s.ocr.start_batch(doc, pages, saving);
-        }
-    }
-    s.ocr.web.p0_gen = 0;
-    s.ocr.web.p1_done = false;
-    s.ocr.ensure_bridge();
-    s.ocr.drive();
-    wake();
+    let doc = s.tab().and_then(|tab| tab.doc.clone());
+    s.ocr.retry(doc);
 }
 
 pub fn dismiss_error(s: &mut App) {
-    s.ocr.web.error = None;
-    s.ocr.web.failed_save = None;
-    if s.ocr.web.prepare == Prepare::Failed {
-        s.ocr.web.batch = None;
-        s.ocr.web.pending_save = None;
+    s.ocr.dismiss();
+}
+
+/// The prompt and its actions for either host: the desktop's (above) and the touch surface's
+/// (`src/mobile_web.rs`), which has no tabs to read the document on screen from.
+impl Ocr {
+    pub(crate) fn prompt(&self) -> Option<WebOcrPrompt> {
+        let web = &self.web;
+        if let Some((kind, detail, details_open)) = &web.error {
+            return Some(WebOcrPrompt::Error { kind: *kind, detail: detail.clone(), details_open: *details_open });
+        }
+        if let Some((loaded, total)) = web.download {
+            return Some(WebOcrPrompt::Downloading { loaded, total });
+        }
+        if web.saving {
+            return Some(WebOcrPrompt::Saving);
+        }
+        if let Some(batch) = &web.batch
+            && web.consent == Consent::Granted
+            && web.prepare == Prepare::Ready
+        {
+            return Some(WebOcrPrompt::Batch { done: batch.done, total: batch.total, saving: batch.saving });
+        }
+        None
+    }
+
+    /// The download's Cancel: it stops, and doesn't start again by itself this session.
+    pub(crate) fn stop_download(&mut self) {
+        self.web.prepare_gen += 1;
+        reader_ocr_cancel_download();
+        self.web.prepare = Prepare::Idle;
+        self.web.download = None;
+        self.web.consent = Consent::Dismissed;
+        self.cancel_work(true);
+        wake();
+    }
+
+    pub(crate) fn stop_batch(&mut self) {
+        self.cancel_work(true);
+        wake();
+    }
+
+    /// Try again. `doc`: the document on screen, whose batch starts over.
+    pub(crate) fn retry(&mut self, doc: Option<Document>) {
+        self.asked();
+        self.web.error = None;
+        if self.web.bridge == Bridge::Failed {
+            self.web.bridge = Bridge::Idle;
+        }
+        if self.web.prepare == Prepare::Failed {
+            self.web.prepare = Prepare::Idle;
+        }
+        if let Some(save) = self.web.failed_save.take() {
+            self.resume_save(save);
+        } else {
+            let batch = self.web.batch.as_ref().map(|batch| (batch.doc, batch.pages.clone(), batch.saving));
+            if let Some((id, pages, saving)) = batch
+                && let Some(doc) = doc.filter(|doc| doc.id() == id)
+            {
+                self.start_batch(doc, pages, saving);
+            }
+        }
+        self.web.p0_gen = 0;
+        self.web.p1_done = false;
+        self.ensure_bridge();
+        self.drive();
+        wake();
+    }
+
+    pub(crate) fn dismiss(&mut self) {
+        self.web.error = None;
+        self.web.failed_save = None;
+        if self.web.prepare == Prepare::Failed {
+            self.web.batch = None;
+            self.web.pending_save = None;
+        }
     }
 }
 
@@ -1314,6 +1284,14 @@ pub fn toggle_error_details(s: &mut App) {
         *open = !*open;
     }
 }
+/// A desktop's File ▸ Recognise text on this page (src/ocr.rs): the browser's is Recognise all pages.
+pub fn recognize_page(_s: &mut App) {}
+pub fn models_changed(_s: &App) -> bool {
+    false
+}
+pub fn can_recognize_page(_s: &App) -> bool {
+    false
+}
 pub fn recognize_all(s: &mut App) {
     begin_recognize(s, false);
 }
@@ -1321,7 +1299,6 @@ pub fn recognize_for_search(s: &mut App) {
     begin_recognize(s, false);
 }
 fn begin_recognize(s: &mut App, saving: bool) {
-    s.ocr.load_dismissed();
     let Some(doc) = s.tab().and_then(|tab| tab.doc.clone()) else { return };
     let pages: Vec<usize> = (0..doc.page_count())
         .filter(|&page| doc.ocr_page(page).is_none() && doc.ocr_regions(page).is_ok_and(|regions| !regions.is_empty()))
@@ -1329,11 +1306,7 @@ fn begin_recognize(s: &mut App, saving: bool) {
     if pages.is_empty() {
         return;
     }
-    if s.ocr.web.consent == Consent::Dismissed {
-        // Asked again, from the person's own action: with the size already known, else let
-        // `ensure_bridge` check the cache and fetch the estimate (never a made-up "0 B").
-        s.ocr.web.consent = if s.ocr.web.bytes > 0 { Consent::Ask } else { Consent::Unknown };
-    }
+    s.ocr.asked();
     if s.ocr.web.prepare == Prepare::Failed {
         s.ocr.web.prepare = Prepare::Idle;
     }
@@ -1412,10 +1385,6 @@ fn app_call(action: String, page: u32) -> String {
         "state" => state_json(s),
         "recognizeAll" => {
             recognize_all(s);
-            "true".to_string()
-        }
-        "acceptDownload" => {
-            accept_download(s);
             "true".to_string()
         }
         "text" => s.tab().and_then(|tab| tab.doc.as_ref()).and_then(|doc| doc.text_page(page as usize).ok()).map(|text| text.text()).unwrap_or_default(),
@@ -1498,15 +1467,6 @@ export function readerOcrCheckCached(pack) {
   );
 }
 
-export function readerOcrEstimate(pack) {
-  const b = bridge();
-  if (!b) return void push({ type: 'loadFailed', message: 'the module is not loaded' });
-  b.estimateDownloadBytes(pack).then(
-    (bytes) => push({ type: 'estimate', bytes }),
-    (error) => push({ type: 'loadFailed', ...failure(error) }),
-  );
-}
-
 export function readerOcrPrepare(pack, gen) {
   const b = bridge();
   if (!b) return void push({ type: 'prepareFailed', gen, code: 'error', message: 'the module is not loaded' });
@@ -1567,7 +1527,6 @@ export function readerOcrInstallHook() {
   globalThis.__readerOcrApp = {
     state: () => globalThis.__readerOcrAppCall('state', 0),
     recognizeAll: () => void globalThis.__readerOcrAppCall('recognizeAll', 0),
-    acceptDownload: () => void globalThis.__readerOcrAppCall('acceptDownload', 0),
     getTextPage: (page) => globalThis.__readerOcrAppCall('text', page),
   };
 }
@@ -1579,8 +1538,6 @@ extern "C" {
     fn reader_ocr_profile() -> String;
     #[wasm_bindgen(js_name = readerOcrCheckCached)]
     fn reader_ocr_check_cached(pack: &str);
-    #[wasm_bindgen(js_name = readerOcrEstimate)]
-    fn reader_ocr_estimate(pack: &str);
     #[wasm_bindgen(js_name = readerOcrPrepare)]
     fn reader_ocr_prepare(pack: &str, attempt: f64);
     #[wasm_bindgen(js_name = readerOcrRecognize)]

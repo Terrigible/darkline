@@ -6,9 +6,9 @@ use rune::{Color, Cursor, El, GrowthSpec, Key, KeyEvent, Tx, col, el, icon, row,
 use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant, Kit, ScrollBar, Spinner};
 use rune_theme_opencode::icons as ic;
 
-pub(crate) fn dialog(s: &App, _: &Kit, layer: &mut Vec<El>, _: (f32, f32), insets: rune::ChromeInsets, reduced_motion: bool) {
+pub(crate) fn dialog(s: &App, _: &Kit, layer: &mut Vec<El>, size: (f32, f32), insets: rune::ChromeInsets, reduced_motion: bool) {
     if let Some(page) = s.signatures.state.as_ref().filter(|st| st.current(s)).and_then(|st| st.preview.as_ref()) {
-        preview::dialog(s, page, layer, insets, reduced_motion);
+        preview::dialog(s, page, layer, [size.0, size.1], insets, reduced_motion);
     }
 }
 
@@ -23,7 +23,7 @@ pub(crate) fn panel(s: &App, k: &Kit) -> Option<El> {
         None => ("signature-list", t::signatures_title(), list(st, k)),
     };
     let mut head =
-        row().key("signature-head").w_full().h(chrome::TOOLBAR_H).px(if selected.is_none() { 14.0 } else { 8.0 }).center_y().gap(6.0);
+        row().key("signature-head").w_full().h(chrome::toolbar_h(s.large_icons)).px(if selected.is_none() { 14.0 } else { 8.0 }).center_y().gap(6.0);
     if selected.is_some() {
         let glyph = if reader_i18n::Language::current().rtl() { &ic::CHEVRON_RIGHT } else { &ic::CHEVRON_LEFT };
         head = head.child(

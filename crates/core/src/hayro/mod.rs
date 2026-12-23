@@ -26,19 +26,19 @@ use hayro_interpret::hayro_syntax::{DecryptionError, LoadPdfError, Pdf, PdfData}
 use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// The bytes of an open file: memory-mapped when the platform allows, else read.
-pub(crate) enum Bytes {
-    Mapped(memmap2::Mmap),
-    Owned(Vec<u8>),
-}
-
-impl AsRef<[u8]> for Bytes {
-    fn as_ref(&self) -> &[u8] {
-        match self {
-            Bytes::Mapped(m) => m,
-            Bytes::Owned(v) => v,
-        }
+/// Keep the parser's random-access map. For sequential streams that could
+/// exceed the decode budget, read from the same open file without populating
+/// the whole mapping. Positional reads don't share a cursor between renders.
+pub(crate) fn mapped_data(map: memmap2::Mmap, _file: std::fs::File) -> PdfData {
+    let data: PdfData = Arc::new(map).into();
+    #[cfg(any(unix, windows))]
+    if data.as_ref().len() > hayro_interpret::hayro_syntax::max_decoded_len() {
+        #[cfg(unix)]
+        return data.with_read_at(move |buf, offset| std::os::unix::fs::FileExt::read_at(&_file, buf, offset));
+        #[cfg(windows)]
+        return data.with_read_at(move |buf, offset| std::os::windows::fs::FileExt::seek_read(&_file, buf, offset));
     }
+    data
 }
 
 pub struct HayroBackend {
@@ -53,8 +53,8 @@ pub struct HayroBackend {
     pub(crate) alive: Arc<()>,
     /// Shows an edit (`with_overlay`): the file's bytes no longer say what it holds.
     edited: bool,
-    /// Each page's object, for destinations (outline, links): read once, on first need.
-    page_refs: OnceLock<Arc<std::collections::HashMap<hayro_interpret::hayro_syntax::object::ObjRef, usize>>>,
+    /// Each page's object, for destinations (outline, links).
+    page_refs: outline::PageRefs,
     /// What the catalog says about scripts, read when it opens: the fast path that keeps a
     /// scriptless document from ever reaching a script engine (`Backend::js_probe`).
     js_probe: JsProbe,
@@ -83,8 +83,7 @@ fn settings() -> InterpreterSettings {
 }
 
 impl HayroBackend {
-    pub(crate) fn open(bytes: Bytes, password: Option<&str>) -> Result<Self> {
-        let data: PdfData = Arc::new(bytes).into();
+    pub(crate) fn open(data: PdfData, password: Option<&str>) -> Result<Self> {
         let cut = cut_with_objects(data.as_ref());
         let pdf = Pdf::new_with_password(data, password.unwrap_or("")).map_err(|e| match e {
             LoadPdfError::Decryption(DecryptionError::PasswordProtected) => {
@@ -111,11 +110,12 @@ impl HayroBackend {
             }
             return Err(Error::new(ErrorKind::InvalidPdf, "the document has no pages the engine can read"));
         }
-        // A tree whose counts lie (a node listing itself as a kid) is walked in full by the first
-        // lookup that finds out. Looking up the last page too makes the count the one the pages
-        // resolve to. Then the pages keep their places: a lie found later, by whichever thread
-        // reads its page first, would renumber the pages the others read after.
-        let _ = pages.get(pages.len() - 1);
+        // Freeze numbering now: a lie in the counts found later, by whichever thread reads its
+        // page first, would renumber the pages the others read after; from here such a page is
+        // blank in its place (as in PDFium and MuPDF). The first page's lookup above and the
+        // root's own check (a root listing itself) find a lie at the top. The last page isn't
+        // looked up to check its path too: in a tree as deep as it has pages (1,000,000 levels in
+        // object streams) that read every node, 1.6-2.6 s and 700 MB at open.
         pages.settle();
         let count = pages.len();
         let js_probe = probe(&pdf);
@@ -128,7 +128,7 @@ impl HayroBackend {
         }
         let layers = catalog.map(|catalog| Arc::new(crate::layers::LayerRuntime::new(catalog)));
         LIVE.fetch_add(1, Ordering::Relaxed);
-        Ok(Self { id: NEXT.fetch_add(1, Ordering::Relaxed), pdf, settings, count, sizes: OnceLock::new(), alive: Arc::new(()), edited, page_refs: OnceLock::new(), js_probe, posterless: Default::default(), layers })
+        Ok(Self { id: NEXT.fetch_add(1, Ordering::Relaxed), pdf, settings, count, sizes: OnceLock::new(), alive: Arc::new(()), edited, page_refs: Default::default(), js_probe, posterless: Default::default(), layers })
     }
 
     fn check(&self, page: usize) -> Result<()> {
@@ -172,10 +172,6 @@ fn has_encrypt_key(data: &[u8]) -> bool {
 }
 
 impl HayroBackend {
-    fn page_refs(&self) -> Arc<std::collections::HashMap<hayro_interpret::hayro_syntax::object::ObjRef, usize>> {
-        self.page_refs.get_or_init(|| Arc::new(outline::page_refs(&self.pdf))).clone()
-    }
-
     /// The page's posterless `/Subtype /3D` annotations: one `/Annots` read, then kept. A page
     /// without 3D costs that read once, on its first render.
     pub(crate) fn posterless(&self, page: usize) -> Arc<[crate::pdf3d::Model3DInfo]> {
@@ -392,15 +388,15 @@ impl Backend for HayroBackend {
     }
 
     fn outline(&self) -> Vec<OutlineItem> {
-        outline::read(&self.pdf, self.page_refs())
+        outline::read(&self.pdf, &self.page_refs)
     }
 
     fn links(&self, page: usize) -> Vec<crate::outline::PageLink> {
-        outline::links(&self.pdf, page, self.page_refs.get().cloned(), &self.current_visibility())
+        outline::links(&self.pdf, page, &self.page_refs, &self.current_visibility())
     }
 
     fn widget_actions(&self, page: usize, annot_obj: u32) -> Vec<crate::outline::LinkTarget> {
-        outline::widget_actions(&self.pdf, page, annot_obj, self.page_refs.get().cloned(), &self.current_visibility())
+        outline::widget_actions(&self.pdf, page, annot_obj, &self.page_refs, &self.current_visibility())
     }
 
     fn page_presentation(&self, page: usize) -> crate::transition::PagePresentation {
@@ -430,11 +426,11 @@ impl Backend for HayroBackend {
     }
 
     fn resolve_named_dest(&self, name: &str) -> Option<(usize, Option<f32>)> {
-        outline::resolve_named(&self.pdf, name, self.page_refs())
+        outline::resolve_named(&self.pdf, name, &self.page_refs)
     }
 
     fn resolve_remote_dest(&self, dest: &crate::gotor::RemoteDest) -> Option<(usize, Option<f32>)> {
-        outline::resolve_remote(&self.pdf, dest, self.page_refs())
+        outline::resolve_remote(&self.pdf, dest, &self.page_refs)
     }
 
     fn annots(&self, page: usize) -> Vec<crate::outline::PageAnnot> {

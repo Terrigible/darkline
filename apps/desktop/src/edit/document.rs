@@ -203,8 +203,8 @@ pub fn password(path: &Path) -> Option<String> {
     PASSWORDS.lock().unwrap().as_ref().and_then(|m| m.get(path).map(|p| p.to_string()))
 }
 
-/// A password the person gave an agent's request for `path`: remembered as if typed to open it.
-#[cfg(feature = "agents")]
+/// A password the person gave an agent's request or a duplicated memory tab: remembered as if typed to open it.
+#[cfg(any(feature = "agents", not(feature = "fs")))]
 pub(crate) fn remember_password(path: &Path, pw: String) {
     set_password(path, Some(pw));
 }
@@ -765,11 +765,7 @@ fn save_copy(s: &mut App, tx: &mut Tx) {
 }
 
 pub fn size_text(n: u64) -> String {
-    match n {
-        n if n >= 1 << 20 => t::size_mb(reader_i18n::decimal(n as f64 / (1 << 20) as f64, 1)),
-        n if n >= 1 << 10 => t::size_kb((n as f64 / 1024.0).round()),
-        n => t::size_bytes(n),
-    }
+    reader_i18n::size(n)
 }
 
 fn reduce_body_h(s: &App) -> f32 {

@@ -71,7 +71,8 @@ pub mod ocr;
 // The browser prompt's states, shared by every build (src/ocr_types.rs), and its pill.
 pub mod ocr_types;
 pub mod ocr_view;
-#[cfg(windows)]
+// Text recognition's models, fetched when a scan first needs them (Windows and Linux).
+#[cfg(all(any(windows, target_os = "linux"), feature = "ocr-native"))]
 pub mod ocr_models;
 pub mod outline;
 pub mod own_menu;
@@ -107,6 +108,11 @@ pub mod sounds;
 pub mod split;
 pub mod start;
 pub mod store;
+#[cfg(feature = "fs")]
+pub mod synctex;
+#[cfg(not(feature = "fs"))]
+#[path = "off/synctex.rs"]
+pub mod synctex;
 #[cfg(feature = "updates")]
 pub mod updater;
 // The browser's: a new build of the page, through its service worker.
@@ -141,6 +147,7 @@ pub const WINDOW: (f32, f32) = (1180.0, 860.0);
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     edit::sign::graph::motion(s, cx.is_reduced_motion());
+    s.reduced_motion.set(cx.is_reduced_motion());
     #[cfg(target_arch = "wasm32")]
     edit::sign::graph::position(s,cx);
     launch::mark("app.view.first");
@@ -187,10 +194,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
                 {
                     sp.compare_pick = true;
                 }
-                // Images on an empty window: a new document of them (with a document open, images
+                // Images on an empty window or a Start tab: a new document of them (with a document open, images
                 // go on a page or in the sidebar, which take them first).
                 let (images, other): (Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) = files.iter().cloned().partition(|f| edit::image_pages::is_image(f));
-                if !images.is_empty() && s.tabs.is_empty() {
+                if !images.is_empty() && (s.tabs.is_empty() || s.start_active()) {
                     edit::image_pages::new_document(s, &images);
                 }
                 let pdfs: Vec<std::path::PathBuf> = other.iter().filter(|f| files::is_pdf_file(f)).cloned().collect();
@@ -206,7 +213,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
                     s.open_path(first);
                 }
             })
-            .accepts_drag(|s: &App, paths: &[std::path::PathBuf]| s.tabs.is_empty() || paths.iter().any(|p| !edit::image_pages::is_image(p)));
+            .accepts_drag(|s: &App, paths: &[std::path::PathBuf]| s.tabs.is_empty() || s.start_active() || paths.iter().any(|p| !edit::image_pages::is_image(p)));
     }
     let root = root
         .on_key_up(keymap::key_up)
@@ -222,7 +229,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .instant_entrances()
         .on_button(nav::on_button)
         .child(chrome::tab_bar(s, k, insets, strip_w))
-        .child(rail::body(s, k, cx.window_size(), cx.layout_with("body", |r| r[1]).unwrap_or(chrome::TITLEBAR_H), viewer::viewer(s, k, dark)));
+        // Changing tab orientation replaces the body's parent. An exiting copy would
+        // paint its old paper over the live page while the GPU slot has already moved.
+        .child(rail::body(s, k, cx.window_size(), cx.layout_with("body", |r| r[1]).unwrap_or(chrome::TITLEBAR_H), viewer::viewer(s, k, dark)).transition(rune::Transition::none()));
     let root = files::drop_target(root);
     // Linux has no native pop-up menus: Rune hands them over and rune-kit draws them.
     let mut layer = Vec::new();
@@ -248,6 +257,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     edit::redact::dialog(s, k, &mut layer);
     edit::dialogs(s, k, &mut layer);
     groups::dialog(s, k, &mut layer);
+    print::dialog(s, k, &mut layer);
     signatures::dialog(s, k, &mut layer, cx.window_size(), insets, cx.is_reduced_motion());
     export::dialog(s, k, &mut layer);
     image_export::layers(s, k, &mut layer);
@@ -261,6 +271,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     js::dialogs(s, k, &mut layer);
     // A document link's question: a file outside the folder, or the file to choose.
     chrome::gotor_dialog(s, k, &mut layer);
+    synctex::dialog(s, k, &mut layer);
     about::dialog(s, k, &mut layer);
     whats_new::dialog(s, k, &mut layer);
     // Connect OpenCode, as it goes (agents/connect.rs).
@@ -277,8 +288,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     palette::layer(s, k, cx.layout_with("root", |r| [r[2], r[3]]), &mut layer);
     // The app's own pop-up menu (a right-click's, a button's), over everything but Rune's own.
     let under = match s.own_menu.as_ref().map(|o| o.at.clone()) {
-        Some(own_menu::At::Under(key)) => cx.layout_with(key.as_str(), |r| [r[0], r[1], r[2], r[3]]),
-        Some(own_menu::At::Selection(key)) => cx.selection_rects().last().copied().or_else(|| cx.layout_with(key.as_str(), |r| [r[0], r[1], r[2], r[3]])),
+        // Window coordinates: `layout_with` ignores enclosing scroll viewports (Settings' page
+        // scroll), which would put a menu under a scrolled button below the window.
+        Some(own_menu::At::Under(key)) => cx.window_layout_with(key.as_str(), |r| [r[0], r[1], r[2], r[3]]),
+        Some(own_menu::At::Selection(key)) => cx.selection_rects().last().copied().or_else(|| cx.window_layout_with(key.as_str(), |r| [r[0], r[1], r[2], r[3]])),
         _ => None,
     };
     own_menu::layer(s, k, under, cx.layout_with("root", |r| r[2]), &mut layer);
@@ -293,7 +306,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let layer: Vec<El> = layer.into_iter().map(|e| chrome::overlay(e, s.keyed)).collect();
     launch::mark("app.view.built");
     // The window lays out in the interface's language's direction (the pages keep the PDF's).
-    rune_kit::root(root, layer).dir(i18n::direction())
+    // A paste with no field focused (the browser's ⌘V, macOS's Edit ▸ Paste): a text box copied
+    // here while the clipboard holds its words (edit/text_box.rs), else what the clipboard holds,
+    // for an image on the page (edit/picture.rs).
+    rune_kit::root(root, layer).dir(i18n::direction()).on_paste_content(edit::text_box::on_paste)
 }
 
 
@@ -330,7 +346,7 @@ pub fn build_headless_app(size: (f32, f32)) -> rune::App<app::App> {
         // Option (Alt) held moves one pane of a synced split alone; a tap of Alt alone opens the
         // ≡ menu off macOS.
         .on_modifiers(|s: &mut App, m: rune::Mods, tx: &mut Tx| {
-            let tapped = keymap::alt_tap(s, m, tx);
+            let tapped = keymap::alt_tap(s, m);
             if !split::alt(s, m.alt) && !tapped {
                 tx.live_only();
             }
@@ -349,7 +365,8 @@ pub fn build_headless_app(size: (f32, f32)) -> rune::App<app::App> {
             reader_log::flush();
         })
         .on_popup_menu(|s: &mut App, req: PopupMenuRequest, _tx: &mut Tx| s.popup = Some(req))
-        .on_focus(|s: &mut App, focused: bool, _tx: &mut Tx| {
+        .on_focus(|s: &mut App, focused: bool, tx: &mut Tx| {
+            keymap::alt_focus(s, focused, tx);
             if focused {
                 app::reload_config(s);
                 default_app::focused(s);
@@ -358,6 +375,17 @@ pub fn build_headless_app(size: (f32, f32)) -> rune::App<app::App> {
         .on_rest(rest::on_rest)
         .on_close_request(edit::on_close_request)
         .on_quit_request(edit::on_quit_request)
+}
+
+/// The running window, shared by file launches and menu refreshes.
+static WINDOW_HANDLE: std::sync::OnceLock<rune::AppHandle<App>> = std::sync::OnceLock::new();
+
+#[cfg(any(windows, target_os = "linux"))]
+fn reopen() {
+    // Unlike a focus request, open consumes the launcher's activation token on Linux.
+    if let Some(window) = WINDOW_HANDLE.get() {
+        window.open();
+    }
 }
 
 /// The desktop application: the window, its menu bar and the event loop.
@@ -372,7 +400,12 @@ pub fn run() {
     if std::env::args_os().nth(1).is_some_and(|a| a == "--mcp") {
         std::process::exit(agents::local::bridge());
     }
-    #[cfg(windows)]
+    // Direct `--synctex-forward` handed to an already-running instance over `synctex.sock` before
+    // any GPU/AppKit initialization, or saved for jump-on-open if launching cold.
+    if synctex::handle_cli_early() {
+        return;
+    }
+    #[cfg(any(windows, target_os = "linux"))]
     if !boot::primary() {
         return;
     }
@@ -450,7 +483,7 @@ pub fn run() {
         // ⌥ (Alt) held moves one pane of a synced split alone; a tap of Alt alone opens the ≡
         // menu off macOS.
         .on_modifiers(|s: &mut App, m: rune::Mods, tx: &mut Tx| {
-            let tapped = keymap::alt_tap(s, m, tx);
+            let tapped = keymap::alt_tap(s, m);
             if !split::alt(s, m.alt) && !tapped {
                 tx.live_only();
             }
@@ -477,8 +510,12 @@ pub fn run() {
             for f in files {
                 s.open_path(f.clone());
             }
+            // D-Bus Open delivers files without a secondary process's arguments.
+            #[cfg(target_os = "linux")]
+            reopen();
         })
         .on_quit(|s: &mut App, _tx: &mut rune::Tx| {
+            synctex::stop();
             s.plugins.entries.clear();
             s.save_session(true);
             recovery::flush(s);
@@ -492,7 +529,8 @@ pub fn run() {
             reader_log::flush();
         })
         .on_popup_menu(|s: &mut App, req: PopupMenuRequest, _tx: &mut Tx| s.popup = Some(req))
-        .on_focus(|s: &mut App, focused: bool, _tx: &mut Tx| {
+        .on_focus(|s: &mut App, focused: bool, tx: &mut Tx| {
+            keymap::alt_focus(s, focused, tx);
             if focused {
                 // The settings file again, if it was edited while the window was away.
                 app::reload_config(s);
@@ -519,9 +557,14 @@ pub fn run() {
     let app = if cfg!(target_os = "macos") { menu::items(None).into_iter().fold(app, rune::App::menu_item) } else { app };
     // Minimised, the working set goes back to Windows (rest.rs).
     #[cfg(windows)]
-    let app = app.on_visibility(rest::on_visibility).on_open_args(boot::open_args);
-    // To put the user's changed shortcuts in the menu bar (`menu::refresh`).
-    menu::set_handle(app.handle());
+    let app = app.on_visibility(rest::on_visibility);
+    #[cfg(any(windows, target_os = "linux"))]
+    let app = app.on_open_args(|app, launch, _| {
+        if boot::open_args(app, launch) {
+            reopen();
+        }
+    });
+    let _ = WINDOW_HANDLE.set(app.handle());
     app.run();
     // A run that returns (headless, and Linux windows) exits next: no GPU build may outlive it.
     gpu::settle();

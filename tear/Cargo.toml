@@ -34,7 +34,9 @@ reader-mobile-view = { debug = "line-tables-only" }
 reader-ocr = { debug = "line-tables-only" }
 reader-ops = { debug = "line-tables-only" }
 reader-render-3d = { debug = "line-tables-only" }
+reader-render-gpu = { debug = "line-tables-only" }
 reader-rune-view = { debug = "line-tables-only" }
+reader-release = { debug = "line-tables-only" }
 reader-scan = { debug = "line-tables-only" }
 reader-sign = { debug = "line-tables-only" }
 reader-view-core = { debug = "line-tables-only" }
@@ -44,14 +46,16 @@ reader-mobile-view = { path = "../crates/mobile-view", features = ["headless"] }
 reader-core = { path = "../crates/core" }
 # The real desktop app (its state, view and Rune wiring), which the desktop-ui suite drives
 # through Rune's headless runtime. No GPU: the page path is the CPU one.
-reader-desktop = { path = "../apps/desktop", default-features = false, features = ["fs", "threads", "system-fonts"] }
+reader-desktop = { path = "../apps/desktop", default-features = false, features = ["fs", "threads", "system-fonts", "printing", "ocr-native"] }
 reader-rune-view = { path = "../crates/rune-view", default-features = false, features = ["threads", "system-fonts"] }
 # The 3D scene, viewer and software rasteriser the pdf3d suite drives.
 reader-3d = { path = "../crates/pdf3d" }
 # Live handwriting frames, CPU/GPU material ink and its readback in the ink-materials suite.
 reader-ink = { path = "../crates/ink" }
 reader-ink-gpu = { path = "../crates/ink-gpu" }
-wgpu = { package = "rune-gpu", git = "https://github.com/anomalyco/rune", rev = "d525746df3cf35fdf6750bd2aba2d673360559ea", default-features = false, features = ["metal-backend"] }
+# The GPU page renderer (vello on wgpu) night-mode draws its pages with, with READER_TEAR_GPU=1.
+reader-render-gpu = { path = "../crates/render-gpu" }
+wgpu = { package = "rune-gpu", git = "https://github.com/anomalyco/rune", rev = "892bf014b868f1ff94fcc1f7cd89a0034f00f3ae", default-features = false, features = ["metal-backend"] }
 # The phones' C interface (its library is `reader`).
 reader-ffi = { path = "../crates/ffi" }
 reader-js = { path = "../crates/js" }
@@ -59,8 +63,13 @@ reader-js = { path = "../crates/js" }
 reader-plugins = { path = "../crates/plugins", features = ["engine"] }
 reader-mcp = { path = "../crates/mcp" }
 reader-ops = { path = "../crates/ops", features = ["signing"] }
-reader-export = { path = "../crates/export", features = ["images"] }
+reader-export = { path = "../crates/export", features = ["images", "xlsx"] }
+# Reading the Excel exports the export-tables suite checks.
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 reader-scan = { path = "../crates/scan" }
+# The CLI's updates the cli-update suite drives: its releases signed with a key of the suite's own.
+reader-release = { path = "../crates/release" }
+ed25519-dalek = { version = "3", default-features = false }
 # The fake eSCL scanner's pages (crates/scan/dev/escl_fake.rs).
 jpeg-encoder = "0.6"
 # The plugins suite decodes the engine's straight-alpha PNG surfaces.
@@ -82,6 +91,10 @@ hayro-interpret = "0.9.0"
 # The root Cargo.toml's patched engine crates, for the ones this crate
 # builds (scripts/guardrails.sh checks the vendored ones match).
 [patch.crates-io]
+vello_common = { path = "../vendor/vello_common" }
+vello_cpu = { path = "../vendor/vello_cpu" }
+vello = { path = "../vendor/vello" }
+vello_shaders = { path = "../vendor/vello_shaders" }
 hayro-syntax = { path = "../vendor/hayro-syntax" }
 hayro-interpret = { path = "../vendor/hayro-interpret" }
 hayro-font = { path = "../vendor/hayro-font" }

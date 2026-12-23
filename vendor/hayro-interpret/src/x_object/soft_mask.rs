@@ -47,6 +47,7 @@ struct Repr<'a> {
 impl Hash for Repr<'_> {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.dict_key.hash(state);
+        self.nesting_depth.hash(state);
         self.parent_resources_key.hash(state);
         self.root_transform.cache_key().hash(state);
         self.bbox.cache_key().hash(state);
@@ -61,8 +62,15 @@ impl Hash for Repr<'_> {
 }
 
 /// A soft mask.
-#[derive(Clone, Hash)]
-pub struct SoftMask<'a>(Rc<Repr<'a>>);
+#[derive(Clone)]
+pub struct SoftMask<'a>(Rc<Repr<'a>>, Option<kurbo::Rect>);
+
+impl Hash for SoftMask<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.hash(state);
+        self.1.map(|r| r.cache_key()).hash(state);
+    }
+}
 
 impl Debug for SoftMask<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -98,12 +106,21 @@ impl<'a> SoftMask<'a> {
             .map(TransferFunction::new);
         let (mask_type, background) = match dict.get::<Name<'_>>(S)?.deref() {
             LUMINOSITY => {
-                let cs = ColorSpace::new(
-                    group.dict.get::<Dict<'_>>(GROUP)?.get::<Object<'_>>(CS)?,
-                    &context.interpreter_cache.object_cache,
-                )?;
-                let color = dict
-                    .get::<ColorComponents>(BC)
+                // Patched: a group without a usable /CS dropped the whole mask (its fades drew
+                // solid). /CS is required there, but published files leave it out; it only says
+                // how to read /BC, so take the space from /BC's component count instead.
+                let bc = dict.get::<ColorComponents>(BC);
+                let cs = group
+                    .dict
+                    .get::<Dict<'_>>(GROUP)
+                    .and_then(|g| g.get::<Object<'_>>(CS))
+                    .and_then(|cs| ColorSpace::new(cs, &context.interpreter_cache.object_cache))
+                    .unwrap_or_else(|| match bc.as_ref().map(|c| c.len()) {
+                        Some(3) => ColorSpace::device_rgb(),
+                        Some(4) => ColorSpace::device_cmyk(),
+                        _ => ColorSpace::device_gray(),
+                    });
+                let color = bc
                     .map(|c| Color::new(cs, c, 1.0))
                     .unwrap_or(Color::new(ColorSpace::device_gray(), smallvec![0.0], 1.0));
 
@@ -122,29 +139,53 @@ impl<'a> SoftMask<'a> {
             .is_none()
             .then(|| parent_resources.cache_key());
 
-        Some(Self(Rc::new(Repr {
-            dict_key: dict.cache_key(),
-            parent_resources_key,
-            group,
-            mask_type,
-            root_transform: context.ctm(),
-            transfer_function,
-            bbox: context.bbox(),
-            interpreter_cache: context.interpreter_cache.clone(),
-            settings: context.settings.clone(),
-            xref: context.xref,
-            background,
-            parent_resources,
-            nesting_depth,
-        })))
+        Some(Self(
+            Rc::new(Repr {
+                dict_key: dict.cache_key(),
+                parent_resources_key,
+                group,
+                mask_type,
+                root_transform: context.ctm(),
+                transfer_function,
+                bbox: context.bbox(),
+                interpreter_cache: context.interpreter_cache.clone(),
+                settings: context.settings.clone(),
+                xref: context.xref,
+                background,
+                parent_resources,
+                nesting_depth,
+            }),
+            None,
+        ))
+    }
+
+    // A form's layer opens before its clip. Its mask cannot affect anything
+    // outside the group, even when the mask's own BBox spans the whole page.
+    pub(crate) fn for_group(mut self, bounds: kurbo::Rect) -> Self {
+        self.1 = Some(bounds);
+        self
     }
 
     /// Interpret the contents of the mask into the given device.
     pub fn interpret(&self, device: &mut impl Device<'a>) {
-        let state = State::new(self.0.root_transform);
+        self.interpret_in(device, self.0.bbox, Affine::IDENTITY);
+    }
+
+    /// Bounds of the mask group in device space, including the form matrix.
+    pub fn bounds(&self) -> kurbo::Rect {
+        let [x0, y0, x1, y1] = self.0.group.bbox.map(f64::from);
+        let bounds = (self.0.root_transform * self.0.group.matrix)
+            .transform_rect_bbox(kurbo::Rect::new(x0, y0, x1, y1));
+        self.1.map_or(bounds, |group| bounds.intersect(group))
+    }
+
+    /// Draw a device-space window into a translated target.
+    pub fn interpret_in(&self, device: &mut impl Device<'a>, bbox: kurbo::Rect, offset: Affine) {
+        let root = offset * self.0.root_transform;
+        let state = State::new(root);
         let mut ctx = Context::new_with(
-            self.0.root_transform,
-            self.0.bbox,
+            root,
+            bbox,
             &self.0.interpreter_cache,
             self.0.xref,
             self.0.settings.clone(),

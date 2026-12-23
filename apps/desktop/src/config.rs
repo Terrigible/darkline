@@ -42,25 +42,40 @@ const KNOWN: &[(&str, Kind)] = &[
     ("theme-color", Kind::Text),
     ("dark-pages", Kind::Switch),
     ("show-notes", Kind::Switch),
+    ("print.auto-orientation", Kind::Switch),
     ("scripts", Kind::Switch),
     ("media", Kind::Switch),
     ("models-3d", Kind::Switch),
     // Off by default: models marked to open with their page wait for a click (src/scene3d).
     ("open-3d-automatically", Kind::Switch),
+    // Off: a launch opens only the files it's given, not the tabs left open (session.rs).
+    ("reopen-documents", Kind::Switch),
+    // Off: the files closed last are neither kept nor shown (recents.rs).
+    ("recent-files", Kind::Switch),
+    // Off by default: a file is written only when the person saves it, unless they switch this
+    // on (src/edit/autosave.rs).
+    ("auto-save", Kind::Switch),
     ("reading.size", Kind::Integer),
     ("reading.sans", Kind::Switch),
     ("reading.theme", Kind::Text),
     ("toolbar.tools", Kind::List),
     ("toolbar.labels", Kind::Switch),
+    ("toolbar.large-icons", Kind::Switch),
     ("agents.opencode", Kind::Switch),
     // Off by default by the owner's decision: agents are opt-in (`agents::pref`).
     ("agents.local", Kind::Switch),
     // `stable` or `dev`; unset, the build's own (src/updater).
     ("updates.channel", Kind::Text),
-    // Off: a new version waits for Update now (src/updater).
+    // On unless set off: a new version downloads by itself; off, it waits for Update now (src/updater).
     ("updates.download", Kind::Switch),
     // `quit`, `ask` or `now`: when a downloaded update installs (src/updater).
     ("updates.install", Kind::Text),
+    // SyncTeX (src/synctex): editors' forward search and the socket it comes over; inverse
+    // search's editor (a preset's id or `custom`), and a custom one's program and arguments.
+    ("synctex.enabled", Kind::Switch),
+    ("synctex.editor", Kind::Text),
+    ("synctex.editor-program", Kind::Text),
+    ("synctex.editor-args", Kind::List),
 ];
 
 #[derive(Clone, Copy, PartialEq)]

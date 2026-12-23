@@ -117,6 +117,36 @@ pub fn on_kit(dark: bool) -> &'static Kit {
     })
 }
 
+/// Scales `k`'s large toolbar controls for the Large icons setting: 32 pt glyphs (2× the default
+/// 16 pt) in 44 pt buttons so high-DPI displays keep clear, crisp targets.
+fn with_large_toolbar_icons(base: &Kit) -> Kit {
+    let mut k = base.clone();
+    let mut icons = k.metrics.icon_button.unwrap_or_else(|| rune_kit::IconButtonMetrics::kit(&k));
+    icons.large = rune_kit::IconButtonMetrics { size: TOOLBAR_BTN_LARGE, radius: 10.0, icon: TOOLBAR_ICON_LARGE };
+    let mut buttons = k.metrics.button.unwrap_or_else(|| rune_kit::ButtonMetrics::kit(&k));
+    buttons.large = rune_kit::ButtonMetrics { height: TOOLBAR_BTN_LARGE, padding_x: buttons.large.padding_x, radius: 10.0, icon: TOOLBAR_ICON_LARGE };
+    (k.metrics.icon_button, k.metrics.button) = (Some(icons), Some(buttons));
+    k
+}
+
+/// The kit the toolbar's controls use (`kit`, or scaled for Large icons).
+pub fn toolbar_kit(dark: bool, large_icons: bool) -> &'static Kit {
+    if !large_icons {
+        return kit(dark);
+    }
+    static KITS: Kits = kits();
+    KITS[crate::theme_color::chosen()][dark as usize][rune::theme::blends_srgb() as usize].get_or_init(|| with_large_toolbar_icons(kit(dark)))
+}
+
+/// The kit an active toggle in the toolbar uses (`on_kit`, or scaled for Large icons).
+pub fn toolbar_on_kit(dark: bool, large_icons: bool) -> &'static Kit {
+    if !large_icons {
+        return on_kit(dark);
+    }
+    static KITS: Kits = kits();
+    KITS[crate::theme_color::chosen()][dark as usize][rune::theme::blends_srgb() as usize].get_or_init(|| with_large_toolbar_icons(on_kit(dark)))
+}
+
 /// A spinner's colour: the theme colour's accent, else (Black and white) `muted`.
 pub fn progress(k: &Kit, muted: Color) -> Color {
     if crate::theme_color::chosen() == 0 { muted } else { k.c.text_accent }
@@ -136,8 +166,15 @@ pub const STRIP: &str = "tabs-strip";
 /// The shell's inset around the frame: under the band and at its sides and foot (OpenCode's
 /// `--shell-top-inset`).
 pub(crate) const INSET: f32 = 8.0;
-/// The toolbar at the frame's top, its hairline included.
+/// The toolbar at the frame's top, its hairline included (default and with Large icons).
 pub(crate) const TOOLBAR_H: f32 = 40.0;
+pub(crate) const TOOLBAR_H_LARGE: f32 = 56.0;
+pub(crate) const TOOLBAR_BTN_LARGE: f32 = 44.0;
+pub(crate) const TOOLBAR_ICON_LARGE: f32 = 32.0;
+
+pub(crate) fn toolbar_h(large_icons: bool) -> f32 {
+    if large_icons { TOOLBAR_H_LARGE } else { TOOLBAR_H }
+}
 pub const SIDEBAR_W: f32 = 260.0;
 /// The frame's corners (OpenCode's session frame).
 const FRAME_RADIUS: f32 = 10.0;
@@ -151,10 +188,10 @@ static CHEVRON_UP: Icon = Icon { name: "chevron-up", view: 16.0, body: r#"<path 
 
 /// The viewer's size in a window `window` points large, before anything is laid out: what the
 /// first page renders for while the window is made (`tests::the_viewport_guess_is_the_layout`).
-pub fn viewport_in(window: (f32, f32), sidebar: bool, row: bool) -> [f32; 2] {
+pub fn viewport_in(window: (f32, f32), sidebar: bool, row: bool, large_icons: bool) -> [f32; 2] {
     let side = if sidebar { SIDEBAR_W + INSET } else { 2.0 * INSET };
     let row = if row { ROW_H } else { 0.0 };
-    [window.0 - side, window.1 - TITLEBAR_H - INSET - TOOLBAR_H - row - INSET]
+    [window.0 - side, window.1 - TITLEBAR_H - INSET - toolbar_h(large_icons) - row - INSET]
 }
 
 /// The viewport's layout report arrives a frame after a window resize. The ordinary
@@ -165,7 +202,7 @@ fn resize(s: &App, window: (f32, f32), sidebar: bool, right_width: f32) -> Optio
     if s.canvas[0] <= 0.0 || tab.doc.is_none() || tab.reading.on {
         return None;
     }
-    let mut canvas = viewport_in(window, sidebar, false);
+    let mut canvas = viewport_in(window, sidebar, false, s.large_icons);
     canvas[0] -= (right_width - INSET).max(0.0);
     if (canvas[0] - s.canvas[0]).abs() <= 0.5 && (canvas[1] - s.canvas[1]).abs() <= 0.5 {
         return None;
@@ -315,6 +352,8 @@ pub(crate) fn strip(s: &App, k: &Kit, strip_w: Option<f32>, vertical: bool, comp
     let hover = c.hover;
     let items = s.tabs.iter().zip(&ids).map(|(tab, id)| {
         let status = match (&tab.doc, &tab.error) {
+            // A Start tab isn't opening anything.
+            _ if tab.start => None,
             (_, Some(_)) => Some(TabItemStatus::Failed),
             (None, None) => Some(TabItemStatus::Busy),
             // Edited (rune-kit has no edited state yet: Unread's dot, said as "Edited").
@@ -358,12 +397,13 @@ pub(crate) fn strip(s: &App, k: &Kit, strip_w: Option<f32>, vertical: bool, comp
                 if grouped { e.fill(hover) } else { e }
             })
     });
+    // A Start tab (its recent files, Open…, a drop), not the Open dialog straight away: ⌘O is that.
     let new_tab = IconButton::new(&ic::PLUS)
         .variant(IconButtonVariant::GhostMuted)
         .control_size(ControlSize::Large)
-        .help(t::open_a_pdf())
-        .shortcut(crate::keymap::label("open"))
-        .on_press(|_: &mut App, tx: &mut Tx| crate::commands::open_dialog(tx))
+        .help(t::mobile_new_tab())
+        .shortcut(crate::keymap::label("new-tab"))
+        .on_press(|s: &mut App| s.new_start_tab(None))
         .build(k)
         .key("new-tab").preserve_focus_on_press(true);
     let words = TabWords { close: t::close_tab(), busy: t::tab_opening(), attention: t::tab_attention(), unread: t::tab_edited(), saved: t::image_saved(), failed: t::tab_failed() };
@@ -464,14 +504,17 @@ fn tab_menu(s: &mut App, id: u64, p: PointerPress, _tx: &mut Tx) {
     let reveal = crate::settings::reveal_words();
     // What the tab can do: closing others or those to its right only when there are some, the
     // split and comparing only against another tab while one with a document is active.
-    let other = i != s.active && s.tab().is_some_and(|t| t.doc.is_some());
+    let other = i != s.active && s.tab().is_some_and(|t| t.doc.is_some()) && !s.tabs[i].start;
     let can_mute = tab_can_mute(s, id);
     let muted = crate::media::tab_muted(s, id);
+    // An untitled document lives only in the cache: nothing on disk to open again.
+    let can_duplicate = s.tabs[i].doc.is_some() && !s.tabs[i].edit.untitled;
     let rows = Rows::new()
         .item(Item::new("close", t::close_tab()).icon(&ic::CLOSE).shortcut_of("close-tab"))
         .item_if(n > 1, Item::new("others", t::close_other_tabs()))
         .item_if(i + 1 < n, Item::new("right", t::close_tabs_right()))
         .group()
+        .item_if(can_duplicate, Item::new("duplicate", t::duplicate_tab()))
         .item_if(
             can_mute,
             Item::new("mute-tab", if muted { t::unmute_tab() } else { t::mute_tab() })
@@ -480,13 +523,13 @@ fn tab_menu(s: &mut App, id: u64, p: PointerPress, _tx: &mut Tx) {
         .item_if(other, Item::new("split", t::open_in_split_view()).icon(&ic::SPLIT))
         .item_if(other, Item::new("compare", t::compare_with_current_tab()).icon(&ic::OUTLINE_PAIR))
         // A file on disk to show; the browser's are held in the page.
-        .item_if(cfg!(feature = "fs"), Item::new("reveal", reveal).icon(&ic::FOLDER));
+        .item_if(cfg!(feature = "fs") && !s.tabs[i].start, Item::new("reveal", reveal).icon(&ic::FOLDER));
     let rows = crate::groups::tab_items(s, id, rows).group()
         .item(Item::new("orientation", crate::rail::orientation_label(s)).shortcut_of("toggle-vertical-tabs"))
         .done();
     crate::own_menu::open(s, t::close_tab(), rows, p, move |s, picked, tx| {
         if picked == "orientation" {
-            crate::groups::toggle_vertical(s);
+            crate::groups::toggle_vertical(s, tx);
             return;
         }
         if crate::groups::pick(s, id, picked, tx) { return; }
@@ -495,6 +538,11 @@ fn tab_menu(s: &mut App, id: u64, p: PointerPress, _tx: &mut Tx) {
             ("close", Some(_)) => vec![id],
             ("others", Some(_)) => s.tabs.iter().map(|t| t.id).filter(|t| *t != id).collect(),
             ("right", Some(i)) => s.tabs[i + 1..].iter().map(|t| t.id).collect(),
+            ("duplicate", Some(_)) => {
+                crate::settings::close(s);
+                s.duplicate_tab(id);
+                Vec::new()
+            }
             ("mute-tab", Some(_)) => {
                 crate::media::toggle_tab_mute(s, id);
                 Vec::new()
@@ -580,14 +628,15 @@ pub fn goto_field(s: &App, k: &Kit, return_to: impl Into<String>) -> El {
 /// A frame too narrow for the toolbar's zoom − and +, Reading mode's button and Notes (in ⋯ then):
 /// with them, its leading end would clip Reading mode's button out of sight (`tools::wide_w`).
 pub fn narrow_frame(s: &App) -> bool {
-    s.canvas[0] > 0.0 && s.canvas[0] < crate::tools::wide_w(s, kit(false))
+    s.canvas[0] > 0.0 && s.canvas[0] < crate::tools::wide_w(s, toolbar_kit(false, s.large_icons))
 }
 
-/// The frame's one toolbar: the sidebar toggle and the page at its leading end; the tool group
-/// in the middle (`tools.rs`); layout, zoom, Find and ⋯ at its trailing end. Empty space moves
-/// the window, as the band above does; a right-click customises the group.
+/// The toolbar starts with the sidebar toggle, page, Read, Undo and Redo. The tool group
+/// sits in the middle (`tools.rs`), with layout, zoom, Find and ⋯ at the trailing end.
+/// Empty space moves the window, and a right-click customises the group.
 pub fn toolbar(s: &App, k: &Kit) -> El {
     let c = &k.c;
+    let tk = toolbar_kit(k.dark, s.large_icons);
     // A narrow frame (a small window with the sidebar open) drops zoom − and + (the zoom's menu
     // and ⌘− ⌘+ stay) and Notes (in ⋯), and the page number gives way before Find and ⋯ do.
     let narrow = narrow_frame(s);
@@ -605,14 +654,14 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
             tool(&ic::SIDEBAR, t::sidebar(), crate::keymap::label("toggle-sidebar"))
                 .pressed(s.sidebar)
                 .on_press(crate::edit::toggle_sidebar)
-                .build(k)
+                .build(tk)
                 .key("sidebar").preserve_focus_on_press(true),
         );
         let n = tab.view.layout.len();
         // Split, each pane's header has its page (split.rs).
         if crate::split::shown(s) {
             // Comparing: Previous and Next Change, and where among them.
-            lead = lead.children(crate::compare::toolbar(s, k));
+            lead = lead.children(crate::compare::toolbar(s, tk));
         } else if s.goto_open {
             lead = lead.child(goto_field(s, k, "page"));
         } else {
@@ -626,7 +675,7 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
                     .help(t::go_to_page_help())
                     .shortcut(crate::keymap::label("go-to-page"))
                     .on_press(|s: &mut App, tx: &mut Tx| crate::commands::open_goto(s, tx))
-                    .build(k)
+                    .build(tk)
                     .key("page").preserve_focus_on_press(true),
             );
         }
@@ -637,26 +686,44 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
                     .label(t::sig_panel_view())
                     .pressed(crate::signatures::shown(s))
                     .on_press(crate::signatures::open)
-                    .build(k)
+                    .build(tk)
                     .key("signatures").preserve_focus_on_press(true),
             );
         }
         // Reading mode, beside where the pages are.
         if !narrow {
-            lead = lead.child(crate::reading::view::toggle(s, k, crate::tools::labels(s, k)));
+            lead = lead.child(crate::reading::view::toggle(s, tk, crate::tools::labels(s, tk)));
+        }
+        // Undo and Redo, each only while there's a step to take (no greyed-out buttons): with
+        // only Redo left, Undo's place stays, so Redo never slides under the pointer that took
+        // the last step back. Their room is kept either way (`tools::ends_as`).
+        let reading = tab.reading.on;
+        if !reading {
+            use reader_view_core::icons;
+
+            let can_redo = crate::edit::can_redo(s);
+            if crate::edit::can_undo(s) {
+                let help = crate::agents::undo_title_now().unwrap_or_else(|| t::undo().to_string());
+                lead = lead.child(tool(&icons::UNDO, &help, crate::keymap::label("undo")).label(help).on_press(crate::edit::undo).build(tk).key("undo").preserve_focus_on_press(true));
+            } else if can_redo {
+                let side = crate::tools::icon_side(tk);
+                lead = lead.child(el().size(side, side).key("undo-room"));
+            }
+            if can_redo {
+                lead = lead.child(tool(&icons::REDO, t::redo(), crate::keymap::label("redo")).label(t::redo()).on_press(crate::edit::redo).build(tk).key("redo").preserve_focus_on_press(true));
+            }
         }
         // "Saved 14:32" after a save, until the next edit (recovery.rs).
         lead = lead.children(crate::recovery::receipt(s, k));
         // Reading mode: no tools, no page layout or zoom: Aa, Find and ⋯.
-        let reading = tab.reading.on;
-        group = Some(if reading { (el(), Vec::new()) } else { crate::tools::group(s, k) });
+        group = Some(if reading { (el(), Vec::new()) } else { crate::tools::group(s, tk) });
         let pct = t::zoom_percent(format_args!("{:.0}", tab.view.zoom() * 100.0));
         if reading {
-            trail = trail.child(crate::reading::view::aa_button(s, k));
+            trail = trail.child(crate::reading::view::aa_button(s, tk));
         } else {
-        trail = trail.min_w(crate::tools::trail_w(s, k)).child(crate::arrange::button(s, k));
+        trail = trail.min_w(crate::tools::trail_w(s, tk)).children(crate::edit::markup::width_button(s, tk)).child(crate::arrange::button(s, tk));
         if !narrow {
-            trail = trail.child(tool(&ic::MINUS, t::zoom_out_help(), crate::keymap::label("zoom-out")).on_press(|s: &mut App| s.zoom_step(false)).build(k).key("zoom-out").preserve_focus_on_press(true));
+            trail = trail.child(tool(&ic::MINUS, t::zoom_out_help(), crate::keymap::label("zoom-out")).on_press(|s: &mut App| s.zoom_step(false)).build(tk).key("zoom-out").preserve_focus_on_press(true));
         }
         trail = trail
             .child(
@@ -667,11 +734,11 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
                     .help(t::zoom())
                     .expanded(crate::own_menu::open_under(s, "zoom"))
                     .on_press(|s: &mut App, tx: &mut Tx| zoom_menu(s, tx))
-                    .build(k)
+                    .build(tk)
                     .key("zoom").preserve_focus_on_press(true)
                     .min_w(56.0),
             )
-            .children((!narrow).then(|| tool(&ic::PLUS, t::zoom_in_help(), crate::keymap::label("zoom-in")).on_press(|s: &mut App| s.zoom_step(true)).build(k).key("zoom-in").preserve_focus_on_press(true)));
+            .children((!narrow).then(|| tool(&ic::PLUS, t::zoom_in_help(), crate::keymap::label("zoom-in")).on_press(|s: &mut App| s.zoom_step(true)).build(tk).key("zoom-in").preserve_focus_on_press(true)));
         }
         trail = trail
             .child(
@@ -684,7 +751,7 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
                             crate::commands::open_search(s, tx);
                         }
                     })
-                    .build(k)
+                    .build(tk)
                     .key("find").preserve_focus_on_press(true),
             );
         // Notes, with how many there are; the list opens only when asked for.
@@ -695,7 +762,7 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
                 tool(&ic::COMMENT, t::notes(), keys)
                     .pressed(s.edit.nt.open)
                     .on_press(crate::edit::notes::toggle)
-                    .build(k)
+                    .build(tk)
             } else {
                 Button::new(n.to_string())
                     .variant(ButtonVariant::GhostMuted)
@@ -705,21 +772,22 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
                     .help(t::notes())
                     .shortcut(keys)
                     .on_press(crate::edit::notes::toggle)
-                    .build(k)
+                    .build(tk)
             };
             trail = trail.child(notes.key("notes").preserve_focus_on_press(true));
         }
     }
     let (group, rest) = group.unzip();
     if let Some(rest) = &rest {
-        trail = trail.child(crate::tools::more(s, k, rest).build(k, &mut Vec::new()));
+        trail = trail.child(crate::tools::more(s, tk, rest).build(tk, &mut Vec::new()));
     }
     col()
         .key("toolbar")
         // An F6 region, after the tab bar.
         .role("banner")
         .w_full()
-        .h(TOOLBAR_H)
+        .h(toolbar_h(s.large_icons))
+        .instant_changes()
         .child(
             row()
                 .key("toolbar-row")
@@ -852,8 +920,13 @@ fn open_page_menu(s: &mut App, at: crate::own_menu::At, edit_at: Option<(usize, 
         }
         // Changing the page's own text, from where people look for it: on the text itself.
         let editable = edit_at.is_some() && crate::commands::by_id("edit-text").is_some_and(|c| c.is_enabled(s));
+        // An image copied here goes where the page was pressed (edit/picture.rs).
+        let paste = edit_at.is_some() && s.edit.pi.clip.is_some();
+        let has_synctex = edit_at.is_some() && crate::synctex::has_index(tab);
         rows = rows
             .group()
+            .item_if(paste, Item::new("paste-image", t::paste()).icon(&ic::PHOTO))
+            .item_if(has_synctex, Item::new("synctex-inverse", t::synctex_jump_to_source()).icon(&ic::CODE))
             .item_if(editable, Item::new("edit-text-here", t::markup_edit_text()).icon(&crate::edit::text_edit::ICON).shortcut_of("edit-text"))
             .item(Item::new("take-snapshot", t::take_snapshot()).icon(&crate::tools::SNAPSHOT).shortcut_of("take-snapshot"))
             .group()
@@ -883,9 +956,15 @@ fn open_page_menu(s: &mut App, at: crate::own_menu::At, edit_at: Option<(usize, 
                     crate::reading::images::save_page_image(s, hit, tx);
                 }
             }
+            "paste-image" => crate::edit::picture::paste_at(s, edit_at, tx),
             "take-snapshot" => crate::snapshot::open(s),
             "width" => s.fit(Fit::Width),
             "page" => s.fit(Fit::Page),
+            "synctex-inverse" => {
+                if let Some((page, pt)) = edit_at {
+                    crate::synctex::inverse_click(s, page, pt[0] as f32, pt[1] as f32);
+                }
+            }
             "edit-text-here" => {
                 if let Some((page, pt)) = edit_at {
                     crate::edit::markup::edit_text_at(s, page, pt);
@@ -1405,13 +1484,14 @@ pub fn sidebar(s: &App, k: &Kit, dark: bool) -> Option<El> {
             let Some(r) = tab.ov.shown.get(i).map(|&r| r as usize) else { return el() };
             let item = &tab.outline[r];
             let page = item.page;
-            let go = move |s: &mut App, _tx: &mut Tx| crate::outline::activate(s, r);
-            // The picked entry, or the one it's folded into.
-            let picked = bookmarks::target(s).and_then(|p| tab.ov.listed_at(p));
+            let go = move |s: &mut App, tx: &mut Tx| crate::outline::press(s, r, tx.mods());
+            let menu = move |s: &mut App, p: PointerPress, _: &mut Tx| bookmarks::row_menu(s, r, p);
+            // The picked entries, else the one picked or it's folded into.
+            let picked = crate::outline::picked(s, r, bookmarks::target(s).and_then(|p| tab.ov.listed_at(p)) == Some(i));
             if tab.ov.filtering() {
-                return filtered_row(tab, r, picked == Some(i), k, dark).on_press(go).key(format!("o{i}"));
+                return filtered_row(tab, r, picked, k, dark).on_press(go).on_secondary_press(menu).key(format!("o{i}"));
             }
-            let mut row_ = SidebarRow::new(item.title.clone()).depth(item.depth.min(u8::MAX as usize) as u8).selected(picked == Some(i)).on_select(go);
+            let mut row_ = SidebarRow::new(item.title.clone()).depth(item.depth.min(u8::MAX as usize) as u8).selected(picked).on_select(go);
             if tab.ov.nested {
                 row_ = row_.avatar(disclosure(tab, r, k));
             }
@@ -1423,7 +1503,12 @@ pub fn sidebar(s: &App, k: &Kit, dark: bool) -> Option<El> {
                 row_ = row_.renaming(&s.edit.ol.name, |s: &mut App| &mut s.edit.ol.name, |s: &mut App, _: &mut Tx| bookmarks::rename_commit(s), |s: &mut App, _: &mut Tx| bookmarks::rename_cancel(s));
             } else {
                 row_ = row_
-                    .on_double_click(move |s: &mut App, _: &mut Tx| bookmarks::rename(s, r))
+                    // A double-click with Ctrl (⌘) or Shift held picks twice; it renames nothing.
+                    .on_double_click(move |s: &mut App, tx: &mut Tx| {
+                        if !tx.mods().cmd && !tx.mods().shift {
+                            bookmarks::rename(s, r);
+                        }
+                    })
                     .reorder(&s.edit.ol.reorder, i, tab.ov.shown.len(), |s: &mut App| &mut s.edit.ol.reorder, bookmarks::drop_row);
             }
             let el = row_.build(k).key(format!("o{i}"));
@@ -1434,7 +1519,7 @@ pub fn sidebar(s: &App, k: &Kit, dark: bool) -> Option<El> {
                     }
                 })
             } else {
-                el
+                el.on_secondary_press(menu)
             }
         },
     );
@@ -1684,10 +1769,7 @@ pub fn frame(s: &App, k: &Kit, sidebar: bool, notes: bool, content: El) -> El {
                 .grow(1.0)
                 .min_h(0.0)
                 .child(content),
-        )
-        // The browser's download offer, in flow below the pages: the pages' viewport shrinks by
-        // its height, so it never covers page content.
-        .children(crate::ocr_view::consent_row(s, k));
+        );
     let f = col()
         .key("frame")
         .grow(1.0)
@@ -1715,7 +1797,7 @@ pub fn body(s: &App, k: &Kit, dark: bool, window: (f32, f32), body_y: f32, conte
     #[cfg(feature = "fs")]
     let (notes, width) = if let Some(panel) = crate::signatures::panel(s, k) {
         // A narrow frame cannot give up another column and still fit its toolbar.
-        let available = viewport_in(window, shown, false)[0];
+        let available = viewport_in(window, shown, false, s.large_icons)[0];
         let w = 356.0_f32.min((window.0 - INSET * 2.0).max(0.0));
         if available - w < 460.0 {
             let sheet = col().pin(None, Some(INSET), Some(INSET), Some(INSET)).w(w).fill(k.c.layer_01).radius(FRAME_RADIUS).child(panel);
@@ -1895,6 +1977,153 @@ mod tests {
         rt.frame(1.0 / 60.0);
     }
 
+    #[test]
+    fn toolbar_undo_and_redo_buttons_reverse_and_reapply_edits() {
+        use crate::edit::{apply, can_redo, can_undo};
+        use reader_ops::edit::Op;
+
+        fn view(s: &App, _: &mut rune::Cx<App>) -> El {
+            col()
+                .w_full()
+                .h_full()
+                .child(toolbar(s, kit(false)).w(s.canvas[0]))
+        }
+        fn press(rt: &mut rune::Runtime<App>, key: &str) {
+            let (x, y) = rt.find(key).expect("history button");
+            click(rt, x, y);
+        }
+        fn widths(s: &App) -> [f32; 2] {
+            let sizes = &s.tab().unwrap().view.layout.sizes;
+            [sizes[0].w, sizes[1].w]
+        }
+
+        let mut rt = rune::Runtime::new(
+            test_app_with_outline(),
+            view,
+            (1200.0, 800.0),
+            rune::Env::new(false, 1.0),
+        );
+        rt.frame(0.0);
+        // Nothing to take back or do again: neither shows (no greyed-out buttons).
+        assert!(rt.find("undo").is_none() && rt.find("redo").is_none());
+
+        // Rotate different pages so the visible page sizes identify each step.
+        for page in [0, 1] {
+            rt.update(|s, _| {
+                let op = Op::Rotate {
+                    pages: vec![page],
+                    degrees: 90,
+                    absolute: false,
+                };
+                apply(s, op).expect("rotate page");
+            });
+        }
+        rt.frame(1.0 / 60.0);
+        assert_eq!(widths(&rt.state), [800.0, 800.0]);
+        assert!(can_undo(&rt.state) && !can_redo(&rt.state));
+        assert!(rt.find("undo").is_some() && rt.find("redo").is_none());
+        press(&mut rt, "undo");
+        assert_eq!(widths(&rt.state), [800.0, 600.0]);
+        assert!(can_undo(&rt.state) && can_redo(&rt.state));
+        let redo_at = rt.find("redo").expect("redo");
+        press(&mut rt, "undo");
+        assert_eq!(widths(&rt.state), [600.0, 600.0]);
+        assert!(!can_undo(&rt.state) && can_redo(&rt.state));
+        // Undo gone, its place kept: Redo hasn't moved under the pointer.
+        assert!(rt.find("undo").is_none() && rt.find("undo-room").is_some());
+        assert_eq!(rt.find("redo"), Some(redo_at));
+        press(&mut rt, "redo");
+        assert_eq!(widths(&rt.state), [800.0, 600.0]);
+        assert!(can_undo(&rt.state) && can_redo(&rt.state));
+        press(&mut rt, "redo");
+        assert_eq!(widths(&rt.state), [800.0, 800.0]);
+        assert!(can_undo(&rt.state) && !can_redo(&rt.state));
+
+        rt.update(|s, _| s.tab_mut().unwrap().reading.on = true);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("undo").is_none() && rt.find("redo").is_none());
+        rt.update(|s, _| s.tab_mut().unwrap().reading.on = false);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("undo").is_some() && rt.find("redo").is_none());
+        press(&mut rt, "text-box-arrow");
+        assert_eq!(rt.state.own_menu.take().unwrap().item_ids(), ["fonts", "sizes", "colours"]);
+        rt.update(|s, _| s.canvas = [380.0, 800.0]);
+        rt.frame(1.0 / 60.0);
+        assert!(narrow_frame(&rt.state));
+        assert!(rt.find("undo").is_some());
+    }
+
+    #[test]
+    fn toolbar_large_icons_toggles_from_context_menu_and_scales_toolbar() {
+        crate::config::with_test("", || {
+            fn view(s: &App, cx: &mut rune::Cx<App>) -> El {
+                let k = kit(false);
+                let mut layer = Vec::new();
+                let under = match s.own_menu.as_ref().map(|o| o.at.clone()) {
+                    Some(crate::own_menu::At::Under(key)) => cx.window_layout_with(key.as_str(), |r| r),
+                    _ => None,
+                };
+                crate::own_menu::layer(s, k, under, Some(s.canvas[0]), &mut layer);
+                let base = col()
+                    .w_full()
+                    .h_full()
+                    .child(toolbar(s, k).w(s.canvas[0]))
+                    .children(crate::tools::grid_el(s, k));
+                rune_kit::root(base, layer)
+            }
+            let rect = |rt: &rune::Runtime<App>, key: &str| rt.presented(key).expect(key).0;
+
+            let mut rt = rune::Runtime::new(test_app_with_outline(), view, (1200.0, 800.0), rune::Env::new(false, 1.0));
+            rt.frame(0.0);
+            assert!(!rt.state.large_icons);
+            assert_eq!(rect(&rt, "toolbar")[3], TOOLBAR_H);
+            let default_btn = rect(&rt, "sidebar");
+            assert_eq!((default_btn[2], default_btn[3]), (28.0, 28.0));
+
+            // Right-click empty space in the toolbar: Large icons sits beside Customize toolbar… and Show tool labels.
+            let row_r = rect(&rt, "toolbar-row");
+            let (rx, ry) = (row_r[0] + row_r[2] * 0.5, row_r[1] + row_r[3] * 0.5);
+            rt.secondary_down(rx, ry);
+            rt.secondary_up(rx, ry);
+            rt.frame(1.0 / 60.0);
+            assert_eq!(rt.state.own_menu.as_ref().expect("toolbar menu").item_ids(), ["customize", "labels", "large-icons"]);
+
+            // Pick Large icons: scales toolbar height, icons (2× glyph size), buttons and active toggles, and persists.
+            let (mx, my) = rt.find("own-menu-large-icons").expect("large-icons menu item");
+            click(&mut rt, mx, my);
+            assert!(rt.state.large_icons);
+            assert_eq!(crate::config::switch("toolbar.large-icons"), Some(true));
+            assert!(crate::config::problems().is_empty());
+            assert_eq!(rect(&rt, "toolbar")[3], TOOLBAR_H_LARGE);
+            let large_btn = rect(&rt, "sidebar");
+            assert_eq!((large_btn[2], large_btn[3]), (TOOLBAR_BTN_LARGE, TOOLBAR_BTN_LARGE));
+            assert_eq!(toolbar_kit(false, true).metrics.icon_button.unwrap().large.icon, TOOLBAR_ICON_LARGE);
+            assert_eq!(toolbar_on_kit(false, true).metrics.icon_button.unwrap().large.icon, TOOLBAR_ICON_LARGE);
+            assert_eq!(viewport_in((1200.0, 800.0), false, false, false)[1] - viewport_in((1200.0, 800.0), false, false, true)[1], TOOLBAR_H_LARGE - TOOLBAR_H);
+
+            // An active tool keeps the large button height too.
+            rt.update(|s, _| crate::edit::markup::set_tool(s, crate::edit::markup::Tool::Highlight));
+            rt.frame(1.0 / 60.0);
+            assert_eq!(rect(&rt, "tool-highlight")[3], TOOLBAR_BTN_LARGE);
+
+            // Reloading config picks up toolbar.large-icons = true on a fresh App.
+            let mut reloaded = test_app_with_outline();
+            crate::tools::load(&mut reloaded);
+            assert!(reloaded.large_icons);
+
+            // Customize toolbar… also offers Large icons and toggling off clears the setting back to default.
+            rt.update(|s, _| crate::tools::customize(s));
+            rt.frame(1.0 / 60.0);
+            let (cx, cy) = rt.find("tools-large-icons").expect("customizer large-icons checkbox");
+            click(&mut rt, cx, cy);
+            assert!(!rt.state.large_icons);
+            assert_eq!(crate::config::switch("toolbar.large-icons"), None);
+            assert_eq!(rect(&rt, "toolbar")[3], TOOLBAR_H);
+            let restored = rect(&rt, "sidebar");
+            assert_eq!((restored[2], restored[3]), (28.0, 28.0));
+        });
+    }
+
     /// The toolbar page field and inline bookmark rename must close when focus leaves them,
     /// without committing or creating a page selection; the page field also closes on Escape,
     /// Enter (after jumping), outline navigation, and scrolling to another page.
@@ -1981,6 +2210,169 @@ mod tests {
         let (cx, cy) = rt.find("empty-canvas").expect("canvas");
         click(&mut rt, cx, cy);
         assert_eq!(rt.state.edit.ol.renaming, None, "clicking away must close bookmark rename");
+    }
+
+    /// #448: outline entries picked together as file managers pick them, through the real rows:
+    /// Ctrl (⌘) toggles one without going to it, Shift picks the run of rows listed (never one
+    /// folded into a closed entry), Esc goes back to one, a right-click keeps the rows picked and
+    /// offers to delete them all, Delete takes a parent picked with its child in one undoable
+    /// edit, a drag moves every row picked, and another tab has picks of its own.
+    #[test]
+    fn outline_entries_picked_together_as_file_managers_pick() {
+        use reader_ops::edit::outline::{Entry, Target, View as Dest};
+        use rune::{Mods, PhysicalInput};
+        fn view(s: &App, _: &mut rune::Cx<App>) -> El {
+            let k = kit(false);
+            row().w_full().h_full().on_key_preview(crate::keymap::dispatch).children(sidebar(s, k, false)).child(el().key("empty-canvas").grow(1.0).h_full())
+        }
+        let entry = |title: &str, page: usize, children: Vec<Entry>| Entry { title: title.into(), target: Target::Page(Dest { page, left: None, top: None, zoom: None }), open: true, children, ..Default::default() };
+        let mut app = test_app_with_outline();
+        // Rows 0 Intro, 1 Part, 2 and 3 its A and B, 4 End.
+        let items = vec![entry("Intro", 0, vec![]), entry("Part", 1, vec![entry("A", 1, vec![]), entry("B", 2, vec![])]), entry("End", 2, vec![])];
+        assert!(crate::edit::apply(&mut app, reader_ops::edit::Op::SetOutline { items }).is_some());
+        let mut rt = rune::Runtime::new(app, view, (1200.0, 800.0), rune::Env::new(false, 1.0));
+        rt.on_key = Some(crate::keymap::after);
+        rt.frame(0.0);
+        let titles = |rt: &rune::Runtime<App>| rt.state.tab().unwrap().outline.iter().map(|r| format!("{}{}", " ".repeat(r.depth), r.title)).collect::<Vec<_>>();
+        let picks = |rt: &rune::Runtime<App>| crate::outline::picks(&rt.state).iter().copied().collect::<Vec<_>>();
+        let page = |rt: &rune::Runtime<App>| rt.state.tab().unwrap().view.vis.current;
+        let primary = if cfg!(target_os = "macos") { Mods { cmd: true, ..Mods::default() } } else { Mods { cmd: true, ctrl: true, ..Mods::default() } };
+        let shift = Mods { shift: true, ..Mods::default() };
+        let press = |rt: &mut rune::Runtime<App>, listed: usize, mods: Mods| {
+            rt.physical_with_fallback(PhysicalInput::Modifiers(mods), None);
+            let (x, y) = rt.find(&format!("o{listed}")).expect("outline row");
+            click(rt, x, y);
+            rt.physical_with_fallback(PhysicalInput::Modifiers(Mods::default()), None);
+        };
+        let right = |rt: &mut rune::Runtime<App>, listed: usize| {
+            let (x, y) = rt.find(&format!("o{listed}")).expect("outline row");
+            rt.secondary_down(x, y);
+            rt.secondary_up(x, y);
+            rt.frame(1.0 / 60.0);
+            let ids = rt.state.own_menu.as_ref().map(|m| m.item_ids().into_iter().map(String::from).collect::<Vec<_>>()).unwrap_or_default();
+            rt.state.own_menu = None;
+            ids
+        };
+        let fold = |rt: &mut rune::Runtime<App>, r: usize, open: bool| {
+            rt.update(|s, _| crate::outline::set(s, r, open, false));
+            rt.frame(1.0 / 60.0);
+        };
+
+        // A plain click goes; Ctrl adds the next row without going, and takes one away.
+        press(&mut rt, 0, Mods::default());
+        assert_eq!((page(&rt), picks(&rt)), (0, Vec::<usize>::new()));
+        press(&mut rt, 1, primary);
+        assert_eq!((page(&rt), picks(&rt)), (0, vec![0, 1]), "Ctrl adds Part to Intro and stays on the page");
+        press(&mut rt, 0, primary);
+        assert_eq!(picks(&rt), vec![1], "Ctrl again takes Intro away, Part stays");
+        // Shift: the run from the row last pressed (Intro), then only the rows listed.
+        press(&mut rt, 4, shift);
+        assert_eq!(picks(&rt), vec![0, 1, 2, 3, 4]);
+        fold(&mut rt, 1, false);
+        assert_eq!(picks(&rt), vec![0, 1, 4], "rows folded away are picked no more");
+        press(&mut rt, 1, shift);
+        assert_eq!(picks(&rt), vec![0, 1], "Shift replaces the run from the same anchor");
+        press(&mut rt, 2, shift);
+        assert_eq!(picks(&rt), vec![0, 1, 4], "a run over a closed entry leaves out what's folded in it");
+        assert_eq!(page(&rt), 0, "picking never moved the view");
+        // Esc: back to the one highlighted, the row pressed last.
+        press_key(&mut rt, rune::Key::Escape);
+        assert_eq!((picks(&rt), crate::edit::bookmarks::target(&rt.state)), (Vec::<usize>::new(), Some(4)));
+
+        // A right-click on a picked row keeps them all and offers to delete them; on another row
+        // it picks that one alone, without going to it.
+        press(&mut rt, 0, primary);
+        assert_eq!(picks(&rt), vec![0, 4]);
+        assert_eq!(right(&mut rt, 0), ["delete"]);
+        assert_eq!(picks(&rt), vec![0, 4], "a right-click on a picked row keeps the rows picked");
+        assert_eq!(right(&mut rt, 1), ["rename", "retarget", "delete"]);
+        assert_eq!((picks(&rt), crate::edit::bookmarks::target(&rt.state), page(&rt)), (Vec::<usize>::new(), Some(1), 0));
+
+        // Another tab: picks of its own, none of this one's.
+        press(&mut rt, 0, primary);
+        assert_eq!(picks(&rt), vec![0, 1]);
+        let mut other = test_app_with_outline().tabs.remove(0);
+        other.id = 2;
+        rt.state.tabs.push(other);
+        rt.state.active = 1;
+        rt.frame(1.0 / 60.0);
+        assert_eq!(picks(&rt), Vec::<usize>::new(), "another tab's rows are other entries");
+        rt.state.tabs.pop();
+        rt.state.active = 0;
+        rt.frame(1.0 / 60.0);
+        assert_eq!(picks(&rt), vec![0, 1]);
+
+        // Delete: Part picked with its child A, and End, as one edit; one undo brings all back.
+        fold(&mut rt, 1, true);
+        let all = titles(&rt);
+        press(&mut rt, 1, Mods::default());
+        press(&mut rt, 2, primary);
+        press(&mut rt, 4, primary);
+        assert_eq!(picks(&rt), vec![1, 2, 4]);
+        press_key(&mut rt, rune::Key::Delete);
+        assert_eq!(titles(&rt), ["Intro"]);
+        rt.update(|s, _| crate::edit::undo(s));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(titles(&rt), all, "one undo brings every row back");
+        assert_eq!(picks(&rt), Vec::<usize>::new(), "after the undo the rows are other entries");
+
+        // A drag of one row picked moves them all; a child picked with its parent goes inside it.
+        press(&mut rt, 1, Mods::default());
+        press(&mut rt, 2, primary);
+        assert_eq!(picks(&rt), vec![1, 2]);
+        rt.update(|s, _| crate::edit::bookmarks::drop_row(s, 2, 0));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(titles(&rt), ["Part", " A", " B", "Intro", "End"]);
+        assert_eq!(picks(&rt), vec![0, 1], "still picked where they landed");
+        // Into a row being moved: refused, nothing changes.
+        rt.update(|s, _| crate::edit::bookmarks::drop_row(s, 0, 1));
+        assert_eq!(titles(&rt), ["Part", " A", " B", "Intro", "End"]);
+        // Rows apart land together after the row dropped on, in their order.
+        press(&mut rt, 0, Mods::default());
+        press(&mut rt, 3, primary);
+        assert_eq!(picks(&rt), vec![0, 3]);
+        rt.update(|s, _| crate::edit::bookmarks::drop_row(s, 0, 4));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(titles(&rt), ["End", "Part", " A", " B", "Intro"]);
+        assert_eq!(picks(&rt), vec![1, 4]);
+        rt.update(|s, _| crate::edit::undo(s));
+        rt.update(|s, _| crate::edit::undo(s));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(titles(&rt), all);
+        // The keyboard: ↓ goes to the next row; ⇧↓ and ⇧↑ grow and shrink the run without going.
+        press(&mut rt, 0, Mods::default());
+        let key = |rt: &mut rune::Runtime<App>, k: rune::Key, mods: Mods| {
+            rt.physical_with_fallback(PhysicalInput::Modifiers(mods), None);
+            rt.key(rune::KeyEvent { key: k, mods });
+            rt.frame(1.0 / 60.0);
+            rt.physical_with_fallback(PhysicalInput::Modifiers(Mods::default()), None);
+        };
+        key(&mut rt, rune::Key::Down, Mods::default());
+        assert_eq!((picks(&rt), page(&rt)), (Vec::<usize>::new(), 1));
+        key(&mut rt, rune::Key::Down, shift);
+        key(&mut rt, rune::Key::Down, shift);
+        assert_eq!((picks(&rt), page(&rt)), (vec![1, 2, 3], 1));
+        key(&mut rt, rune::Key::Up, shift);
+        assert_eq!((picks(&rt), page(&rt)), (vec![1, 2], 1));
+        key(&mut rt, rune::Key::Down, Mods::default());
+        assert_eq!((picks(&rt), crate::edit::bookmarks::target(&rt.state)), (Vec::<usize>::new(), Some(3)), "↓ goes on from the run's end, one row again");
+        // The entry highlighted folded into a closed one: Ctrl adds to the closed one, as listed.
+        press(&mut rt, 2, Mods::default());
+        fold(&mut rt, 1, false);
+        press(&mut rt, 2, primary);
+        assert_eq!(picks(&rt), vec![1, 4], "the closed entry shown highlighted, never A inside it");
+        // A Shift run from an anchor folded away starts at the closed entry it's in.
+        fold(&mut rt, 1, true);
+        press(&mut rt, 2, Mods::default());
+        fold(&mut rt, 1, false);
+        press(&mut rt, 2, shift);
+        assert_eq!(picks(&rt), vec![1, 4]);
+        // Once the highlight follows the page, a run starts from there.
+        press_key(&mut rt, rune::Key::Escape);
+        rt.update(|s, _| s.go_to_page(0, None));
+        rt.frame(1.0 / 60.0);
+        press(&mut rt, 2, shift);
+        assert_eq!(picks(&rt), vec![0, 1, 4], "from Intro, the page's entry, not A clicked before");
     }
 
     /// #476: a clicked outline entry used to stay highlighted wherever the reader went next.

@@ -584,7 +584,7 @@ fn page_image(session: &Session, doc: u64, a: &Map<String, Value>) -> Result<Mcp
     let want = a.get("scale").and_then(|s| s.as_f64()).unwrap_or(1.5) as f32;
     let scale = want.clamp(0.1, 4.0).min(MAX_SIDE / size.w.max(size.h).max(1.0));
     let req = RenderRequest::page(page, scale);
-    let bmp = d.render(&req, &CancelToken::new()).map_err(|e| e.to_string())?;
+    let bmp = d.render_complete(&req, &CancelToken::new()).map_err(|e| e.to_string())?;
     // Premultiplied RGBA on white: what the page looks like.
     let mut rgb = Vec::with_capacity(bmp.data.len() / 4 * 3);
     for px in bmp.data.as_chunks::<4>().0 {
@@ -665,7 +665,8 @@ pub(crate) fn run(s: &mut App, r: Request) {
     };
     let out = match action {
         Action::Status => {
-            let docs: Vec<Value> = (0..s.tabs.len()).map(|i| info(s, i)).collect();
+            // A Start tab holds no document.
+            let docs: Vec<Value> = (0..s.tabs.len()).filter(|&i| !s.tabs[i].start).map(|i| info(s, i)).collect();
             Ok(Answer::Json(json!({"documents": docs, "stopped": false})))
         }
         Action::Open { path, inside, page } => {

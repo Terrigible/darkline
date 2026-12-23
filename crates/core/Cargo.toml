@@ -37,6 +37,7 @@ system-fonts = ["dep:fontique"]
 # carrying them (below); native builds embed them as before.
 hayro-interpret = { version = "0.9", default-features = false }
 vello_cpu = { version = "0.3", default-features = false, features = ["std", "png", "u8_pipeline"] }
+vello_common = { version = "0.3", default-features = false, features = ["std"] }
 kurbo = "0.13"
 ab_glyph_rasterizer = { version = "0.1.10", default-features = false, features = ["std"] }
 bytemuck = { version = "1", features = ["derive"] }
@@ -50,6 +51,8 @@ self_cell = "1"
 unicode-normalization = "0.1"
 # Search: SIMD substring search and regular expressions (src/search.rs).
 memchr = "2"
+# SyncTeX `.synctex.gz` decompression (src/synctex.rs), using the same zlib-rs backend as ops/pdf3d.
+flate2 = { version = "1", features = ["zlib-rs"] }
 regex = "1"
 # Compare: the patience diff of lines and words (src/compare).
 similar = "2"

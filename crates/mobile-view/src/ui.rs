@@ -7,6 +7,7 @@ use std::marker::PhantomData;
 mod bars;
 mod forms;
 mod loupe;
+mod ocr;
 mod reading;
 pub(super) use reading::ReadingPage;
 mod sheets;
@@ -53,7 +54,12 @@ impl<H: Host> Ui<'_, H> {
         let s = self.s;
         let [w, h] = s.viewport;
         let mut root = el().key("mobile-board").w_full().h_full().clip_soft(0.);
-        if let Some(doc) = &s.doc {
+        let opening = s.opening.is_some() && s.doc.is_some();
+        if opening {
+            // The normal renderer is already feeding the final layout, including a recent
+            // document's restored scroll. Don't expose bare sheets between those jobs.
+            root = root.child(self.home().inert());
+        } else if let Some(doc) = &s.doc {
             root = root.child(if s.reading {
                 self.read(doc)
             } else {
@@ -81,57 +87,65 @@ impl<H: Host> Ui<'_, H> {
         if let Some(sheet) = s.sheet {
             root = self.sheet(root, sheet);
         }
-        if let Some(msg) = s.error.as_ref().or(s.progress.as_ref()) {
+        let message = s.error.as_ref().or(s.progress.as_ref());
+        let recognition = s.ocr_prompt().filter(|_| !opening);
+        let toast = s.whats_new.notice && s.sheet.is_none();
+        if message.is_some() || recognition.is_some() {
             let [_, right, bottom, left] = s.view_insets();
             let width = (w - left - right - 32.).clamp(1., 560.);
-            let above_dock = if s.doc.is_some() && s.chrome && s.tool.is_none() && !s.reading {
+            let above_dock = if s.doc.is_some() && !opening && s.chrome && s.tool.is_none() && !s.reading {
                 136.
             } else {
                 84.
             };
-            let mut pill = row()
-                .pin(
-                    Some(left + (w - left - right - width) / 2.),
-                    None,
-                    None,
-                    Some(bottom + above_dock),
-                )
+            // One stack, whatever their heights: What's new, then recognition, then an error.
+            let mut pills = col()
+                .key("mobile-pills")
+                .pin(Some(left + (w - left - right - width) / 2.), None, None, Some(bottom + above_dock))
                 .w(width)
-                .min_h(56.)
-                .center_y()
-                .px(8.)
-                .radius(28.)
-                .fill(self.k.c.bg_base)
-                .border(1., self.k.c.border_base)
-                .role("alert");
-            if s.error.is_some() {
-                pill = pill.child(icon(&ic::CIRCLE_EXCLAMATION, 20.).color(self.k.c.danger.fg));
-            }
-            pill = pill.child(
-                text(msg.clone())
-                    .font(self.k.ty.ui)
-                    .color(self.k.c.text_base)
-                    .wrap()
-                    .grow(1.)
-                    .min_w(0.)
-                    .px(8.),
-            );
-            if s.error.is_some() {
-                if let Some(retry) = s.retry {
-                    pill = pill.child(self.word(t::drive_try_again(), move |s| {
+                .gap(8.)
+                .children(toast.then(|| self.whats_new_card(width)))
+                .children(recognition.map(|prompt| self.ocr_pill(prompt, width)));
+            if let Some(msg) = message {
+                let mut pill = row()
+                    .key("mobile-message")
+                    .w(width)
+                    .min_h(56.)
+                    .center_y()
+                    .px(8.)
+                    .radius(28.)
+                    .fill(self.k.c.bg_base)
+                    .border(1., self.k.c.border_base)
+                    .role("alert");
+                if s.error.is_some() {
+                    pill = pill.child(icon(&ic::CIRCLE_EXCLAMATION, 20.).color(self.k.c.danger.fg));
+                }
+                pill = pill.child(
+                    text(msg.clone())
+                        .font(self.k.ty.ui)
+                        .color(self.k.c.text_base)
+                        .wrap()
+                        .grow(1.)
+                        .min_w(0.)
+                        .px(8.),
+                );
+                if s.error.is_some() {
+                    if let Some(retry) = s.retry {
+                        pill = pill.child(self.word(t::drive_try_again(), move |s| {
+                            s.error = None;
+                            s.retry = None;
+                            retry(s);
+                        }));
+                    }
+                    pill = pill.child(self.glyph(t::close(), &ic::CLOSE, |s| {
                         s.error = None;
                         s.retry = None;
-                        retry(s);
                     }));
                 }
-                pill = pill.child(self.glyph(t::close(), &ic::CLOSE, |s| {
-                    s.error = None;
-                    s.retry = None;
-                }));
+                pills = pills.child(pill);
             }
-            root = root.child(pill);
-        }
-        if s.whats_new.notice && s.sheet.is_none() {
+            root = root.child(pills);
+        } else if toast {
             root = self.whats_new_toast(root);
         }
         if s.whats_new.open {
@@ -194,7 +208,7 @@ impl<H: Host> Ui<'_, H> {
             .child(text(s.brand.clone()).font(TextStyle::new(22., 600.)).color(k.c.text_base).grow(1.).truncate())
             .child(self.glyph(t::settings(), &ic::SETTINGS_GEAR, |s| s.show(Some(Sheet::Settings))).key("mobile-settings"));
         let mut body = col().key("mobile-home").absolute(x, top + 64.).size(column, height).scroll(ScrollSpec::default()).center_y().gap(8.);
-        if s.recent_files().is_empty() {
+        if s.home_recents().is_empty() {
             body = body
                 .child(el().h(if split { ((height - 160.) * 0.5).max(0.) } else { ((h - top - bottom - 360.) * 0.41).max(0.) }))
                 .child(
@@ -209,7 +223,7 @@ impl<H: Host> Ui<'_, H> {
                 .child(el().h(12.));
         } else {
             body = body.child(text(t::web_recent_files()).font(k.ty.ui_medium).color(k.c.text_muted).w_full().pt(8.));
-            for file in s.recent_files() {
+            for file in s.home_recents() {
                 let open = file.id.clone();
                 let remove = open.clone();
                 let title = col()

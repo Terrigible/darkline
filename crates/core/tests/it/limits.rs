@@ -1,6 +1,7 @@
 //! Hostile files from fuzzing (fuzz/regressions) and the security review: each opens, renders and
 //! gives its text, or fails with an error, never a panic, a runaway allocation or a hang; and a
-//! page whose drawing panics fails alone. Single allocations over 256 MiB are refused here, so a
+//! page whose drawing panics fails alone. And what rendering keeps: one ICC transform a profile,
+//! nothing of a closed document, and fonts of the pages drawn last only. Single allocations over 256 MiB are refused here, so a
 //! run that asks for one stops ("memory allocation of N bytes failed") instead of taking it.
 
 use reader_core::{Backend, Bitmap, CancelToken, DocInfo, Document, ErrorKind, OutlineItem, PageContent, PageRenderer, PixelRect, Rasterizer, RenderRequest, Result, Size, TileJob, TileKey, Transform};
@@ -887,6 +888,58 @@ fn copies_of_one_icc_profile_share_one_transform() {
     assert!(many < one + 60 * (16 << 10), "60 copies of a profile kept {many} bytes, one {one}");
 }
 
+/// `pages` pages, each showing a glyph of `fonts` Type 3 fonts of its own, as a converter's
+/// invisible text layer does (#549): each font lists 100 `/CharProcs` entries, one glyph
+/// program that only sets metrics, and no two merge (their `/Widths` differ).
+fn type3_layer(pages: usize, fonts: usize) -> Vec<u8> {
+    let names: String = (0..100).map(|g| format!("/g{g} ")).collect();
+    let procs: String = (0..100).map(|g| format!("/g{g} 3 0 R ")).collect();
+    let mut objects = vec![b"<</Type /Catalog /Pages 2 0 R>>".to_vec(), Vec::new(), stream("", b"500 0 0 0 500 700 d1")];
+    let mut kids = String::new();
+    for p in 0..pages {
+        let (mut used, mut text) = (String::new(), String::from("BT 3 Tr "));
+        for f in 0..fonts {
+            let widths = format!("{} {}", 1000 + p * fonts + f, "500 ".repeat(99));
+            objects.push(format!("<</Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 65 /LastChar 164 /Widths [{widths}] /Encoding <</Type /Encoding /Differences [65 {names}]>> /CharProcs <<{procs}>> /Resources <<>>>>").into_bytes());
+            used.push_str(&format!("/F{f} {} 0 R ", objects.len()));
+            text.push_str(&format!("/F{f} 10 Tf 1 0 0 1 {} {} Tm (A) Tj ", 20 + f % 10 * 50, 700 - f / 10 * 20));
+        }
+        text.push_str("ET");
+        objects.push(stream("", text.as_bytes()));
+        objects.push(format!("<</Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources <</Font <<{used}>>>> /Contents {} 0 R>>", objects.len()).into_bytes());
+        kids.push_str(&format!("{} 0 R ", objects.len()));
+    }
+    objects[1] = format!("<</Type /Pages /Kids [{kids}] /Count {pages}>>").into_bytes();
+    with_xref(objects)
+}
+
+/// What drawing and reading the text of the first `n` pages of `bytes`, one after another,
+/// leaves held on the thread that did it, in bytes; each page's text is checked as it goes.
+fn kept_after_pages(bytes: Vec<u8>, n: usize, fonts: usize) -> isize {
+    std::thread::spawn(move || {
+        let doc = open(bytes);
+        let before = LIVE.with(|l| l.get().0);
+        for i in (0..n).chain([0]) {
+            let _ = doc.render(&RenderRequest::page(i, 0.5), &CancelToken::new()).unwrap();
+            assert_eq!(doc.text_page(i).unwrap().text().matches('A').count(), fonts, "page {}", i + 1);
+        }
+        LIVE.with(|l| l.get().0) - before
+    })
+    .join()
+    .unwrap()
+}
+
+/// #549: a thread's render cache kept every font of every page it drew or read until the document
+/// closed, so a layer of 500 distinct Type 3 fonts a page held 590 MB a thread after 16 pages
+/// (gigabytes in the app). It keeps the fonts of the pages it drew last: what a pass leaves
+/// doesn't grow with the pages passed.
+#[test]
+fn distinct_type3_fonts_page_after_page_dont_pile_up() {
+    let two = kept_after_pages(type3_layer(8, 40), 2, 40);
+    let eight = kept_after_pages(type3_layer(8, 40), 8, 40);
+    assert!(eight < two + two / 2, "8 pages kept {eight} bytes, 2 pages {two}");
+}
+
 /// #478: a closed document stayed parsed in the render caches of threads that had drawn it (the
 /// tile workers until their next render, the recent files' thumbnailer for good), with what its
 /// pages decoded: closing a tab gave back almost nothing. Its backend going drops them everywhere,
@@ -919,4 +972,79 @@ fn a_closed_document_leaves_no_render_caches_behind() {
     release.send(()).unwrap();
     worker.join().unwrap();
     assert!(!left, "the closed document is still parsed in an idle thread's render cache");
+}
+
+#[test]
+fn invalid_stroke_width_cannot_make_pattern_coverage_negative() {
+    let huge = format!("1{}", "0".repeat(309));
+    let content = format!("/Pattern CS /P SCN {huge} 0 0 {huge} 0 0 cm 0 0 0 0 0 0 cm
+        -5 w 2 J [.01 .03] 0 d BT /F1 12 Tf 1 Tr (A) Tj ET");
+    let resources = "<< /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>
+        /Pattern << /P << /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceGray
+        /Coords [0 0 0 0] /Function << /FunctionType 2 /Domain [0 1] /N 1 >> >> >> >> >>";
+    let doc = open(pdf_with_resources("[0 0 1 1]", content.as_bytes(), resources, vec![]));
+    doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).unwrap();
+}
+
+#[path = "../fixtures/heavy_page.rs"]
+mod heavy_page;
+
+/// #641: a wide band exhausts the scene on declared image sizes. The same
+/// images fit in their own tiles. Check both caller-owned and straight RGBA.
+#[test]
+fn dense_band_retries_in_tiles() {
+    let mut body: String = (0..24).map(|i| format!("q 10 0 0 10 {} 20 cm /Im Do Q\n", i * 128)).collect();
+    body.push_str("0 0 1 rg 20 0 3010 8 re f");
+    let dict = "/Type /XObject /Subtype /Image /Width 30000 /Height 30000 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /DCTDecode";
+    let doc = open(pdf("[0 0 3072 32]", body.as_bytes(), Some((dict, &fixture("jpeg-8-black.jpg")))));
+    let req = RenderRequest::page(0, 1.).region(PixelRect::new(1, 1, 3070, 31));
+    let cancel = CancelToken::new();
+    let b = doc.render(&req, &cancel).unwrap();
+    assert!(!b.truncated);
+    let mut pixels = vec![0; 3072 * 31 * 4];
+    assert!(!doc.render_into(&req, &mut pixels, 3072, &cancel).unwrap().truncated);
+    for (row, direct) in b.data.as_chunks::<{ 3070 * 4 }>().0.iter().zip(pixels.as_chunks::<{ 3072 * 4 }>().0) {
+        assert!(row.as_slice() == &direct[..row.len()]);
+    }
+    let px = |x: usize, y: usize| &b.data[(y * 3070 + x) * 4..][..3];
+    for i in 0..24usize {
+        assert_eq!(px(i * 128 + 4, 6), [0; 3]);
+    }
+    assert_eq!(px(3000, 27), [0, 0, 255]);
+
+    // A reduced decode that never supplied pixels is not a successful retry.
+    let missing = open(pdf("[0 0 3072 32]", body.as_bytes(), Some((dict, b"a"))));
+    assert!(missing.render(&req, &cancel).unwrap().truncated);
+}
+
+/// #641: the page's last rows and the bar painted after all 9 million segments
+/// disappeared, even from a strip containing only a few rows.
+#[test]
+#[ignore = "full nine-million-segment print sweep; run with --release --ignored"]
+fn heavy_page_is_complete() {
+    let objects = heavy_page::objects().into_iter().map(String::into_bytes).collect();
+    let doc = open(with_xref(objects));
+    for (scale, bands) in [(1., false), (1.64, false), (3., false), (600. / 72., true), (600. / 72., false)] {
+        let (w, h) = RenderRequest::full_pixels(doc.page_size(0).unwrap(), scale);
+        let rows = if bands { (16 << 20) / (4 * w) } else { h };
+        let mut count = 0;
+        for y in (0..h).step_by(rows as usize) {
+            let req = RenderRequest::page(0, scale).region(PixelRect::new(0, y, w, rows)).threads(4);
+            let b = doc.render(&req, &CancelToken::new()).unwrap();
+            assert!(!b.truncated, "{scale}x at {y}");
+            let sample = |x: u32, row: u32| &b.data[((row - y) * w + x) as usize * 4..][..3];
+            let px = |n| (n as f32 * scale) as u32;
+            for i in 0..1000 {
+                let row = px(714 - i / 40 * 28);
+                if (y..y + b.height).contains(&row) {
+                    assert!((px(22 + i % 40 * 14)..px(32 + i % 40 * 14)).any(|x| sample(x, row)[0] < 160), "{scale}x shape {i}");
+                    count += 1;
+                }
+            }
+            if y + b.height == h {
+                assert_eq!(sample(px(300), px(745)), [0, 0, 255]);
+            }
+        }
+        assert_eq!(count, 1000);
+    }
 }

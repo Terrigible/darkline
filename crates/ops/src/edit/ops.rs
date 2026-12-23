@@ -32,6 +32,9 @@ pub enum Op {
     SetMetadata { changes: Vec<(String, Option<String>)>, clear: bool, strip_xmp: bool },
     /// Draw text on pages.
     Stamp { items: Vec<(usize, String)>, spec: StampSpec },
+    /// Draw one image on pages (0-based), as a watermark or a stamp (see
+    /// [`super::stamp::stamp_image`]).
+    StampImage { pages: Vec<usize>, image: super::picture::ImageData, spec: super::ImageStampSpec },
     /// Insert blank pages before page `at` (0-based, the page count to append), each `size`
     /// points (see [`super::blank`]).
     InsertBlank { at: usize, count: usize, size: [f64; 2] },
@@ -75,6 +78,9 @@ pub enum Op {
     /// Put a stamp on a page (see [`super::stamps`]): centred on `center` (page space), `width`
     /// points wide before it's turned `angle` degrees clockwise; `author` its `/T`.
     AddStamp { page: usize, center: [f64; 2], width: f64, angle: f64, look: super::stamps::Look, author: String, id: String, date: String },
+    /// Put stamp `annot` of page `page` (one placed here) on each of `pages` as it is, at the same
+    /// place on each as a share of the page (see [`super::stamps::repeat`]); `id` names the copies.
+    RepeatStamp { page: usize, annot: Ref, pages: Vec<usize>, id: String, date: String },
     /// Turn a stamp placed here to `angle` degrees clockwise, about its centre.
     TurnStamp { page: usize, annot: Ref, angle: f64, date: String },
     /// Draw a stamp placed here at `opacity` (0.05 to 1).
@@ -327,6 +333,7 @@ impl Op {
             Op::Resize { pages, size, fit } => super::crop::resize(d, pages, *size, *fit).map(|_| OpResult::None),
             Op::SetMetadata { changes, clear, strip_xmp } => super::pages::set_metadata(d, changes, *clear, *strip_xmp).map(|_| OpResult::None),
             Op::Stamp { items, spec } => super::stamp::stamp(d, items, spec).map(OpResult::Boxes),
+            Op::StampImage { pages, image, spec } => super::stamp::stamp_image(d, pages, image, spec).map(OpResult::Boxes),
             Op::InsertBlank { at, count, size } => super::blank::insert_blank(d, *at, *count, *size).map(|_| OpResult::None),
             Op::Draw { page, items } => super::draw::draw(d, *page, items).map(|_| OpResult::None),
             Op::AddText { page, item } => super::fonts::add_text(d, *page, item).map(|_| OpResult::None),
@@ -348,6 +355,7 @@ impl Op {
                         p.page = super::pages::copy(d, p.source, p.page);
                     }
                 }
+                super::pages::fold_turns(d, &mut picks);
                 super::pages::widgets_to_first(d, &picks);
                 d.st.pages = Some(picks);
                 d.st.assemble = options.clone();
@@ -422,6 +430,7 @@ impl Op {
             Op::AddSignature { page, rect, sig, id, date } => super::sign::add(d, *page, *rect, sig, id, date).map(OpResult::Annot),
             Op::SetAnnotRect { page, annot, rect, date } => super::sign::set_rect(d, *page, *annot, *rect, date).map(|_| OpResult::None),
             Op::AddStamp { page, center, width, angle, look, author, id, date } => super::stamps::add(d, *page, *center, *width, *angle, look, author, id, date).map(OpResult::Annot),
+            Op::RepeatStamp { page, annot, pages, id, date } => super::stamps::repeat(d, *page, *annot, pages, id, date).map(OpResult::Refs),
             Op::TurnStamp { page, annot, angle, date } => super::stamps::turn(d, *page, *annot, *angle, date).map(|_| OpResult::None),
             Op::StampOpacity { page, annot, opacity, date } => super::stamps::set_opacity(d, *page, *annot, *opacity, date).map(|_| OpResult::None),
             Op::Group(ops) => {

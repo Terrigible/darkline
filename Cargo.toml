@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/view-core", "crates/mobile-view", "crates/rune-view", "crates/export", "crates/i18n", "crates/js", "crates/plugins", "crates/plugin-gpu", "crates/ink", "crates/ink-gpu", "crates/ink-webgl", "crates/plugins-wasm", "crates/log", "crates/mcp", "crates/ocr", "crates/ocr-wasm", "crates/ops", "crates/pdf3d", "crates/render-3d", "crates/render-gpu", "crates/scan", "crates/sign", "crates/sign-wasm", "crates/ffi", "apps/cli", "apps/desktop", "apps/setup"]
+members = ["crates/core", "crates/view-core", "crates/mobile-view", "crates/rune-view", "crates/export", "crates/i18n", "crates/js", "crates/plugins", "crates/release", "crates/plugin-gpu", "crates/ink", "crates/ink-gpu", "crates/ink-webgl", "crates/plugins-wasm", "crates/log", "crates/mcp", "crates/ocr", "crates/ocr-wasm", "crates/ops", "crates/pdf3d", "crates/render-3d", "crates/render-gpu", "crates/scan", "crates/sign", "crates/sign-wasm", "crates/ffi", "apps/cli", "apps/desktop", "apps/setup"]
 exclude = ["vendor", "tear"]
 
 [workspace.package]
@@ -102,7 +102,10 @@ hayro-syntax = { path = "vendor/hayro-syntax" }
 # was drawn opaque); a form's group flags (/I, /K) and a knockout pass for groups and images
 # in a knockout group (they blended, #463); a text clip of glyphs without an outline clips
 # everything away (it was dropped, #465); whether a raster image's decode can be kept for
-# another draw (#468).
+# another draw (#468); calculator functions lowered over pixel spans with typed logical
+# results and PostScript half ties; preserve actual zero dash lengths for subpixel coverage; a
+# luminosity soft mask whose group has no /CS reads /BC by its component count (it was dropped:
+# fades drew solid, #643).
 hayro-interpret = { path = "vendor/hayro-interpret" }
 # hayro-font: a code no CID is mapped to read at its codespace length (one byte, it put every
 # code after it out of step: a Japanese line lost its rest), and a Unicode CMap's codes read as
@@ -141,6 +144,13 @@ zune-jpeg = { path = "vendor/zune-jpeg" }
 # copies are (a key and a password copy were left in three freed blocks).
 p12-keystore = { path = "vendor/p12-keystore" }
 pkcs12 = { path = "vendor/pkcs12" }
+# vello_common: masks keep only their sampled rectangle and a constant exterior. CPU
+# layers require full target dimensions even for a tiny, translated soft mask.
+vello_common = { path = "vendor/vello_common" }
+# vello_cpu: an axis-aligned image's sample position stepped along a row in f64, as a skewed
+# image's is (an f32 running sum drifted a hundredth of a sample 1537 pixels along, so a page's long
+# row and its tile's shorter one took neighbouring samples: a one-pixel seam at the tile's edge).
+vello_cpu = { path = "vendor/vello_cpu" }
 # vello (only the optional reader-render-gpu): on Rune's GPU device so a page draws directly
 # into the window's frame. Work buffers sized per frame by the caller, with
 # the GPU's use read back (upstream sizes them once, by hand: a USGS map overflows and draws

@@ -76,7 +76,7 @@ pub use picture::PlaceOpts;
 pub use pages::{Metadata, get_metadata};
 pub use redact::{RedactImage, RedactReport};
 pub use scan::{LayerWord, ScanColour, ScanEncoding, ScanPage, scans_to_pdf};
-pub use stamp::{Anchor, HeaderFooterSlot, HeaderFooterSpec, Numbering, StampFont, StampSpec, number_labels, stamp_labels, stamp_labels_ex, unknown_macro};
+pub use stamp::{Anchor, HeaderFooterSlot, HeaderFooterSpec, ImageStampSpec, Numbering, StampFont, StampSpec, number_labels, stamp_labels, stamp_labels_ex, unknown_macro};
 
 use crate::pdf::{Dict, Obj, Ref};
 use crate::util::Bytes;
@@ -85,6 +85,8 @@ use reader_core::Result;
 use std::sync::Arc;
 
 /// One output page: page `page` (0-based) of source `source`, rotated by `rotate` degrees more.
+/// [`Op::SetPages`] turns the page object itself by `rotate` (its /Rotate) and keeps 0 here, so the
+/// document's own page list never holds a turn that `PageGeom::of` wouldn't see.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Pick {
     pub source: usize,

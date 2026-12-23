@@ -225,7 +225,7 @@ impl From<Error> for Fail {
             ErrorKind::Io | ErrorKind::Changed => 3,
             ErrorKind::InvalidPdf | ErrorKind::Truncated => 4,
             ErrorKind::Encrypted => 5,
-            ErrorKind::Render | ErrorKind::Unsupported | ErrorKind::Cancelled | ErrorKind::Limit => 6,
+            ErrorKind::Render | ErrorKind::IncompleteRender | ErrorKind::Unsupported | ErrorKind::Cancelled | ErrorKind::Limit => 6,
         };
         let hint = match e.kind {
             ErrorKind::Encrypted => Some("give its password with --password-file PATH or --password-stdin".to_string()),
@@ -245,7 +245,7 @@ pub fn log_failure(f: &Fail) {
         return;
     }
     let file = f.file.as_deref().map(|f| format!("{f}: ")).unwrap_or_default();
-    tracing::warn!("{}: error[{}]: {file}{}", command_line(std::env::args()), f.code, f.message);
+    tracing::warn!("{}: error[{}]: {file}{}", command_line(std::env::args_os().map(|a| a.to_string_lossy().into_owned())), f.code, f.message);
 }
 
 /// Timestamp services can carry credentials in the URL path or query.

@@ -3,7 +3,7 @@
 use crate::backend::{Backend, DocInfo, PageContent};
 use crate::error::{Error, ErrorKind, Result};
 use crate::geom::{Rect, Size};
-use crate::hayro::{Bytes, HayroBackend};
+use crate::hayro::HayroBackend;
 use crate::layers::{LayerCatalog, LayerId, LayerSnapshot, LayerToggleResult, OcgStateOp, SetOcgStateAction};
 use crate::ocr::{OcrPage, OcrRegion, Recognizer};
 use crate::outline::OutlineItem;
@@ -88,7 +88,7 @@ struct Inner {
     /// Each page's annotations, as read once (`Document::annots`): a document never changes, and
     /// an edit shows a new one.
     annots: Mutex<HashMap<usize, Arc<[crate::outline::PageAnnot]>>>,
-    has_media: bool,
+    has_media: std::sync::OnceLock<bool>,
     media: Mutex<HashMap<usize, MediaEntry>>,
     index: TextIndex,
     /// BLAKE3 of the file's bytes, for the OCR cache (worked out on first use, or in the
@@ -168,10 +168,10 @@ impl Document {
         let io = |e: std::io::Error| Error::new(ErrorKind::Io, format!("{name}: {e}"));
         std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(0)).map_err(io)?;
         let len = file.metadata().map(|m| m.len()).unwrap_or(u64::MAX);
-        let read = |file: &mut std::fs::File| -> Result<Bytes> {
+        let read = |file: &mut std::fs::File| -> Result<hayro_interpret::hayro_syntax::PdfData> {
             let mut v = Vec::with_capacity(len.min(MAP_ABOVE) as usize);
             std::io::Read::read_to_end(file, &mut v).map_err(io)?;
-            Ok(Bytes::Owned(v))
+            Ok(v.into())
         };
         // A small file is read (a file cut short underneath a mapping faults: SIGBUS, a crash);
         // a big one is memory-mapped, so a 500 MB scan opens without reading it, or read when it
@@ -183,7 +183,7 @@ impl Document {
             // can fault, the same trade every mmap-based reader makes.
             #[allow(unsafe_code)]
             match unsafe { memmap2::Mmap::map(&file) } {
-                Ok(m) => Bytes::Mapped(m),
+                Ok(m) => crate::hayro::mapped_data(m, file),
                 Err(_) => read(&mut file)?,
             }
         };
@@ -193,7 +193,7 @@ impl Document {
 
     /// Open from bytes (stdin, network).
     pub fn from_bytes(bytes: Vec<u8>, password: Option<&str>) -> Result<Self> {
-        let backend = crate::error::contained(ErrorKind::InvalidPdf, "reading the document", || HayroBackend::open(Bytes::Owned(bytes), password))?;
+        let backend = crate::error::contained(ErrorKind::InvalidPdf, "reading the document", || HayroBackend::open(bytes.into(), password))?;
         Ok(Self::from_backend(Box::new(backend)))
     }
 
@@ -220,7 +220,6 @@ impl Document {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let pages = backend.page_count();
-        let has_media = backend.has_media();
         Document {
             inner: Arc::new(Inner {
                 backend,
@@ -231,7 +230,7 @@ impl Document {
                 regions: Mutex::new(HashMap::new()),
                 ocr: Mutex::new(HashMap::new()),
                 annots: Mutex::new(HashMap::new()),
-                has_media,
+                has_media: std::sync::OnceLock::new(),
                 media: Mutex::new(HashMap::new()),
                 index: TextIndex::new(pages),
                 #[cfg(feature = "ocr")]
@@ -501,9 +500,10 @@ impl Document {
     }
 
     /// Whether the document contains any playable audio or video (Sound, Movie, Screen or
-    /// RichMedia annotations, or sound/rendition actions). Computed once at open; O(1).
+    /// RichMedia annotations, or sound/rendition actions). The first query may visit every page; opening
+    /// a document or asking about one page need not pay for that scan.
     pub fn has_media(&self) -> bool {
-        self.inner.has_media
+        *self.inner.has_media.get_or_init(|| self.inner.backend.has_media())
     }
 
     /// The document's media on `page`, read once and kept (a page without media is remembered
@@ -583,6 +583,11 @@ impl Document {
         crate::error::contained(ErrorKind::Render, "drawing the page", || self.inner.backend.rasterizer().render(req, cancel))
     }
 
+    /// Rasterise for output: fail rather than return a partially drawn page.
+    pub fn render_complete(&self, req: &RenderRequest, cancel: &CancelToken) -> Result<Bitmap> {
+        self.render(req, cancel)?.require_complete(req.page)
+    }
+
     /// Rasterise a page region with `turn_on` then `turn_off` applied to the document's default
     /// layer state, without changing the document's own state (a print, a preview).
     pub fn render_with_layers(&self, req: &RenderRequest, turn_on: &[LayerId], turn_off: &[LayerId], preserve_rb: bool, cancel: &CancelToken) -> Result<Bitmap> {
@@ -618,7 +623,7 @@ impl Document {
         let mut analysis = analyze(size, &content);
         let mut tp = TextPage::from_glyphs(page, size, &content.glyphs);
         let images: Vec<Rect> = content.images.iter().map(|q| q.bbox()).collect();
-        let invisible: Vec<Rect> = content.glyphs.iter().filter(|g| g.invisible && !g.text.trim().is_empty()).map(|g| g.quad.bbox()).collect();
+        let invisible: Vec<(Rect, &str)> = content.glyphs.iter().filter(|g| g.invisible && !g.text.trim().is_empty()).map(|g| (g.quad.bbox(), g.text.as_str())).collect();
         self.inner.regions.lock().unwrap().insert(page, crate::ocr::plan(size, &tp, &images, &invisible));
         if let Some(ocr) = self.inner.ocr.lock().unwrap().get(&page).cloned() {
             tp = tp.with_ocr(&ocr);
@@ -744,7 +749,9 @@ impl Document {
 
     /// Recognise `page` (its [`Document::ocr_regions`], or all of it with `force`) and join the
     /// words to its text layer, so text, selection and search include them. Pages with nothing
-    /// to recognise get an empty result. Already-recognised pages return the stored result.
+    /// to recognise get an empty result. Already-recognised pages return the stored result, unless
+    /// `force` asks for the page again (another recogniser may read it better: Windows' own, then
+    /// PP-OCR once its models are here); the cache still answers for the same recogniser.
     pub fn recognize(&self, page: usize, r: &dyn Recognizer, params: OcrParams, cancel: &CancelToken) -> Result<Arc<OcrPage>> {
         self.recognize_cached(page, r, params, None, cancel)
     }
@@ -757,7 +764,7 @@ impl Document {
     pub fn recognize_cached(&self, page: usize, r: &dyn Recognizer, params: OcrParams, cache: Option<&crate::ocr::OcrCacheRef>, cancel: &CancelToken) -> Result<Arc<OcrPage>> {
         let cache = cache.filter(|_| !self.is_encrypted());
         if let Some(done) = self.ocr_page(page)
-            && (!params.force || done.regions.iter().any(|g| g.whole_page))
+            && !params.force
         {
             return Ok(done);
         }
@@ -819,7 +826,10 @@ impl Document {
         let out = Arc::new(out);
         self.inner.ocr.lock().unwrap().insert(page, out.clone());
         self.inner.text.lock().unwrap().pages.remove(&page);
-        self.inner.analysis.lock().unwrap().remove(&page);
+        // What the page draws is the same: only whether its text has recognised words changes.
+        if let Some(a) = self.inner.analysis.lock().unwrap().get_mut(&page) {
+            a.ocr = out.word_count() > 0;
+        }
         self.inner.index.invalidate(page);
         out
     }
@@ -849,7 +859,7 @@ impl Document {
                     (r.height() * scale).ceil() as u32,
                 ));
             }
-            let image = self.render(&req, cancel)?;
+            let image = self.render_complete(&req, cancel)?;
             let mut got = r.recognize(&image, cancel)?;
             for l in &mut got.lines {
                 l.block += 1000 * n as u32;

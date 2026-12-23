@@ -683,6 +683,53 @@ pub fn turn(d: &mut EditDoc, page: usize, annot: Ref, angle: f64, date: &str) ->
     Ok(())
 }
 
+/// Stamp `annot` of page `page`, as it is (its look, size, angle and opacity), put again on each of
+/// `pages` (0-based; its own page left out): where it is on its page, as a share of the page's
+/// width and height, kept whole on each page. The copies are named `id` and their page number.
+pub fn repeat(d: &mut EditDoc, page: usize, annot: Ref, pages: &[usize], id: &str, date: &str) -> Result<Vec<Ref>> {
+    let found = super::annots::list(d, page)?.into_iter().find(|a| a.annot == annot).ok_or_else(|| invalid(format!("that annotation isn't on page {}", page + 1)))?;
+    let Placed { angle, .. } = placed(d, annot).ok_or_else(|| invalid("only a stamp placed here is repeated"))?;
+    let a = d.get_dict(annot).ok_or_else(|| invalid("annotation object missing"))?;
+    let ap = match a.get(b"AP") {
+        Some(Obj::Dict(apd)) => match apd.get(b"N") {
+            Some(Obj::Ref(r)) => d.get(*r),
+            _ => None,
+        },
+        _ => None,
+    };
+    let Some(Obj::Stream(ap)) = ap else { return Err(invalid("the stamp has no appearance")) };
+    let from = page_size(d, page)?;
+    let r = found.rect;
+    let (w, h) = (r[2] - r[0], r[3] - r[1]);
+    let share = [(r[0] + r[2]) / 2.0 / from[0].max(1e-6), (r[1] + r[3]) / 2.0 / from[1].max(1e-6)];
+    let mut out = Vec::new();
+    for &p in pages.iter().filter(|p| **p != page) {
+        let pr = d.page(p)?;
+        let g = PageGeom::of(d, pr);
+        let (pw, ph) = g.size();
+        let cx = (share[0] * pw).clamp(w / 2.0, (pw - w / 2.0).max(w / 2.0));
+        let cy = (share[1] * ph).clamp(h / 2.0, (ph - h / 2.0).max(h / 2.0));
+        // Its own appearance, standing as turned however this page is.
+        let mut s = ap.clone();
+        s.dict.set("Matrix", Obj::Array(matrix(angle, g.rotate).iter().map(|v| real(*v)).collect()));
+        let nr = d.add(Obj::Stream(s));
+        let mut c = a.clone();
+        c.set("Rect", rect_obj(g.user_rect([cx - w / 2.0, cy - h / 2.0, cx + w / 2.0, cy + h / 2.0])));
+        c.set("P", pr);
+        c.set("NM", Obj::Str(encode_text(&format!("{id}-{}", p + 1))));
+        c.set("M", Obj::Str(date.as_bytes().to_vec()));
+        c.set("CreationDate", Obj::Str(date.as_bytes().to_vec()));
+        c.remove(b"Popup");
+        let mut apd = Dict::new();
+        apd.set("N", nr);
+        c.set("AP", Obj::Dict(apd));
+        let cr = d.add(Obj::Dict(c));
+        super::annots::append(d, pr, cr)?;
+        out.push(cr);
+    }
+    Ok(out)
+}
+
 /// Draw stamp `annot` on page `page` at `opacity` (0.05 to 1), whatever it was.
 pub fn set_opacity(d: &mut EditDoc, page: usize, annot: Ref, opacity: f64, date: &str) -> Result<()> {
     if !(0.05..=1.0).contains(&opacity) {
@@ -764,7 +811,7 @@ pub fn render(look: &Look, height: u32) -> Result<(u32, u32, Vec<u8>)> {
     let doc = reader_core::Document::from_bytes(d.to_bytes(&Default::default())?, None)?;
     let mut req = reader_core::RenderRequest::page(0, height as f32 / h as f32);
     req.background = [0, 0, 0, 0];
-    let b = doc.render(&req, &reader_core::CancelToken::new())?;
+    let b = doc.render_complete(&req, &reader_core::CancelToken::new())?;
     Ok((b.width, b.height, b.data))
 }
 
@@ -811,7 +858,7 @@ fn pdf_page(bytes: &[u8], white: bool) -> Result<(u32, u32, Vec<u8>)> {
     if !white {
         req.background = [0, 0, 0, 0];
     }
-    let b = doc.render(&req, &reader_core::CancelToken::new())?;
+    let b = doc.render_complete(&req, &reader_core::CancelToken::new())?;
     Ok((b.width, b.height, b.data))
 }
 
@@ -839,7 +886,7 @@ fn as_rgba(name: &str, bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
     let pdf = reader_core::Document::from_bytes(doc.to_bytes(&Default::default())?, None)?;
     let sz = pdf.page_sizes()[0];
     let scale = (MAX_SIDE / sz.w).min(MAX_SIDE / sz.h).min(1.0);
-    let b = pdf.render(&reader_core::RenderRequest::page(0, scale), &reader_core::CancelToken::new())?;
+    let b = pdf.render_complete(&reader_core::RenderRequest::page(0, scale), &reader_core::CancelToken::new())?;
     Ok((b.width, b.height, b.data))
 }
 
@@ -866,7 +913,7 @@ fn crop(w: u32, h: u32, rgba: &[u8]) -> (u32, u32, Vec<u8>) {
     ((x1 - x0) as u32, (y1 - y0) as u32, out)
 }
 
-fn encode_png(w: u32, h: u32, rgba: &[u8]) -> Result<Vec<u8>> {
+pub(super) fn encode_png(w: u32, h: u32, rgba: &[u8]) -> Result<Vec<u8>> {
     let mut png = Vec::new();
     {
         let mut e = png::Encoder::new(&mut png, w, h);

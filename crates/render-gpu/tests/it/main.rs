@@ -330,3 +330,257 @@ fn knockout_groups_and_empty_text_clips_draw_as_on_the_cpu() {
         }
     }
 }
+/// A `width` x `height` RGBA readback of `texture`.
+fn readback(gpu: &Gpu, texture: &wgpu::Texture, width: u32, height: u32) -> Vec<u8> {
+    let row = (width * 4).div_ceil(256) * 256;
+    let buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: u64::from(row * height),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut enc = gpu.device.create_command_encoder(&Default::default());
+    enc.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None } },
+        texture.size(),
+    );
+    gpu.queue.submit([enc.finish()]);
+    let slice = buf.slice(..);
+    slice.map_async(wgpu::MapMode::Read, |r| r.unwrap());
+    gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    let mapped = slice.get_mapped_range().unwrap();
+    mapped.chunks(row as usize).flat_map(|r| &r[..(width * 4) as usize]).copied().collect()
+}
+
+/// Gray-48 images placed edge to edge at x = 4 + 13.3 i (#642): vello antialiased each one's edges,
+/// so a join inside a pixel let paper show through (59 to 100 on gray 48), and with each image
+/// clipped to its own rectangle the clip's edge again (up to 164). And a luminosity mask whose
+/// group has no /CS fades rather than drawing solid (#643; the GPU draws such a page from the CPU's
+/// bitmap).
+#[test]
+fn touching_images_meet_and_a_mask_without_a_colour_space_fades() {
+    if std::env::var_os("READER_TEST_GPU").is_none() {
+        return;
+    }
+    rune_render_core::register_wgsl_compiler();
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = block_on(instance.request_adapter(&Default::default())).unwrap();
+    let (device, queue) = block_on(adapter.request_device(&Default::default())).unwrap();
+    let gpu = Gpu { device, queue, adapter: adapter.get_info().name };
+    let mut renderer = Renderer::new(&gpu.device).unwrap();
+    let mut draw = |doc: &Document, scale: f32, list: bool| {
+        let scene = PageScene::build_with(doc, 0, scale, ListOptions::default()).unwrap();
+        assert_eq!(scene.fallback().is_none(), list);
+        let size = (64.0 * scale).ceil() as u32;
+        let target = target_texture(&gpu.device, size, size);
+        let view = target.create_view(&Default::default());
+        let placement = Placement { scene: &scene, transform: Affine::scale(f64::from(scale)), clip: None };
+        renderer.render_complete(&gpu, &view, size, size, Color::WHITE, &[placement]).unwrap();
+        (readback(&gpu, &target, size, size), size as usize)
+    };
+
+    for side in [64, 2] {
+        let image = format!(
+            "<< /Type /XObject /Subtype /Image /Width {side} /Height {side} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length {} >> stream\n{}>\nendstream",
+            side * side * 2 + 1,
+            "30".repeat(side * side)
+        );
+        let content: String = (0..4)
+            .map(|i| {
+                let x = 4.0 + 13.3 * f64::from(i);
+                format!("q 13.3 0 0 24 {x:.1} 36 cm /I Do Q q {x:.1} 4 13.3 24 re W n 13.3 0 0 24 {x:.1} 4 cm /I Do Q\n")
+            })
+            .collect();
+        let doc = page_pdf("/XObject << /I 5 0 R >>", &content, &[&image]);
+        for scale in [1.0f32, 1.3333, 1.64, 2.58] {
+            let (px, width) = draw(&doc, scale, true);
+            let s = f64::from(scale);
+            let mut lightest = 0;
+            for (top, bottom) in [(4.0, 28.0), (36.0, 60.0)] {
+                for y in (top * s).ceil() as usize + 1..(bottom * s).floor() as usize - 1 {
+                    for x in (4.0 * s).ceil() as usize + 1..(57.2 * s).floor() as usize - 1 {
+                        lightest = lightest.max(px[4 * (y * width + x)]);
+                    }
+                }
+            }
+            assert!(lightest <= 49, "{side} px images at {scale}x: a join shows {lightest}");
+        }
+    }
+
+    let fade = "<< /Type /XObject /Subtype /Form /BBox [0 0 64 64] /Group << /S /Transparency >> /Resources << /Shading << /S << /ShadingType 2 /ColorSpace /DeviceGray /Coords [4 0 60 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >> >> >> /Length 5 >> stream\n/S sh\nendstream";
+    let doc = page_pdf("/ExtGState << /M << /SMask << /Type /Mask /S /Luminosity /G 5 0 R >> >> >>", "/M gs 1 0 0 rg 4 20 56 24 re f", &[fade]);
+    let (px, width) = draw(&doc, 1.0, false);
+    let at = |x: usize| &px[4 * (32 * width + x)..][..3];
+    assert!(at(32).iter().zip([255, 127, 127]).all(|(g, w)| g.abs_diff(w) <= 4), "half way: {:?}", at(32));
+    assert!(at(8)[1] > 200 && at(56)[1] < 40, "fades: {:?} .. {:?}", at(8), at(56));
+}
+
+/// A black image with /Interpolate true whose soft mask (a ring and five bars 1.6 mask pixels
+/// thick) has none was enlarged smoothly and its mask with nearest-neighbour, drawing some mask rows
+/// twice (#660). Drawn 30 x 20 pt at x 1.3 and 33.3 (the right one's mask with /Interpolate true)
+/// at 1.25x and 1.875x: both pictures alike, each bar 0.8 pt thick.
+#[test]
+fn a_soft_mask_without_interpolate_is_smoothed_with_its_image() {
+    if std::env::var_os("READER_TEST_GPU").is_none() {
+        return;
+    }
+    rune_render_core::register_wgsl_compiler();
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = block_on(instance.request_adapter(&Default::default())).unwrap();
+    let (device, queue) = block_on(adapter.request_device(&Default::default())).unwrap();
+    let gpu = Gpu { device, queue, adapter: adapter.get_info().name };
+    let mut renderer = Renderer::new(&gpu.device).unwrap();
+
+    let mut mask = String::new();
+    for y in 0..40 {
+        for x in 0..60 {
+            let mut covered = 0;
+            for j in 0..8 {
+                for i in 0..8 {
+                    let (u, v) = (f64::from(x) + (f64::from(i) + 0.5) / 8.0, f64::from(y) + (f64::from(j) + 0.5) / 8.0);
+                    let r = (u - 18.0).hypot(v - 20.0);
+                    if (12.0..15.0).contains(&r) || (u > 38.0 && u < 58.0 && v > 4.0 && v < 36.0 && (v - 4.0) % 7.0 < 1.6) {
+                        covered += 1;
+                    }
+                }
+            }
+            mask += &format!("{:02x}", (covered * 255 + 32) / 64);
+        }
+    }
+    let mask = |extra: &str| format!("<< /Type /XObject /Subtype /Image /Width 60 /Height 40 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode {extra} /Length {} >> stream\n{mask}>\nendstream", mask.len() + 1);
+    for side in [60, 6, 600] {
+        let (w, h) = (side, side * 2 / 3);
+        let image = |smask: u32| format!("<< /Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode /Interpolate true /SMask {smask} 0 R /Length {} >> stream\n{}>\nendstream", w * h * 2 + 1, "00".repeat(w * h));
+        let doc = page_pdf(
+            "/XObject << /A 5 0 R /B 6 0 R >>",
+            "q 30 0 0 20 1.3 22 cm /A Do Q q 30 0 0 20 33.3 22 cm /B Do Q",
+            &[&image(7), &image(8), &mask(""), &mask("/Interpolate true")],
+        );
+        for scale in [2.5f32, 3.75] {
+            let scene = PageScene::build_with(&doc, 0, scale, ListOptions::default()).unwrap();
+            assert!(scene.fallback().is_none(), "drawn from the display list");
+            let size = (64.0 * scale).ceil() as u32;
+            let target = target_texture(&gpu.device, size, size);
+            let view = target.create_view(&Default::default());
+            let placement = Placement { scene: &scene, transform: Affine::scale(f64::from(scale)), clip: None };
+            renderer.render_complete(&gpu, &view, size, size, Color::WHITE, &[placement]).unwrap();
+            let px = readback(&gpu, &target, size, size);
+            let s = f64::from(scale);
+            let gray = |x: usize, y: usize| px[4 * (y * size as usize + x)];
+            // The pictures, top-down y 22..42, 32 pt apart.
+            let offset = (32.0 * s) as usize;
+            let mut most = 0;
+            for y in (22.0 * s) as usize..(42.0 * s) as usize {
+                for x in (1.3 * s) as usize..(31.3 * s) as usize + 1 {
+                    most = most.max(gray(x, y).abs_diff(gray(x + offset, y)));
+                }
+            }
+            assert!(most <= 2, "{side} px image at {scale}x: the pictures differ by {most}");
+            for k in 0..5 {
+                let top = 22.0 + 0.5 * (4.0 + 7.0 * f64::from(k));
+                let x = (25.3 * s) as usize;
+                let ink: f64 = (((top - 1.2) * s) as usize..((top + 2.0) * s) as usize).map(|y| f64::from(255 - gray(x, y)) / 255.0).sum();
+                let thick = ink / s;
+                assert!((0.76..0.88).contains(&thick), "{side} px image at {scale}x: bar {k} is {thick:.2} pt");
+            }
+        }
+    }
+}
+
+/// A 400 x 300 white image with a 4-pixel black frame (1.00 pt at 100 x 75 pt), placed four times
+/// at integer and fractional point origins (#667): all 16 sides stay evenly ~1.00 pt at 100%,
+/// 164% and 258% on the GPU as on the CPU.
+#[test]
+fn image_edge_frame_thickness_stays_even_at_fractional_placements() {
+    if std::env::var_os("READER_TEST_GPU").is_none() {
+        return;
+    }
+    rune_render_core::register_wgsl_compiler();
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = block_on(instance.request_adapter(&Default::default())).unwrap();
+    let (device, queue) = block_on(adapter.request_device(&Default::default())).unwrap();
+    let gpu = Gpu { device, queue, adapter: adapter.get_info().name };
+    let mut renderer = Renderer::new(&gpu.device).unwrap();
+
+    let (w, h, f) = (400usize, 300usize, 4usize);
+    let mut hex = String::new();
+    let push_run = |hex: &mut String, mut n: usize, val: &str| {
+        while n > 0 {
+            let chunk = n.min(128);
+            let code = if chunk == 1 { 0 } else { 257 - chunk };
+            hex.push_str(&format!("{code:02x}{val}"));
+            n -= chunk;
+        }
+    };
+    for y in 0..h {
+        if y < f || y >= h - f {
+            push_run(&mut hex, w, "00");
+        } else {
+            push_run(&mut hex, f, "00");
+            push_run(&mut hex, w - 2 * f, "ff");
+            push_run(&mut hex, f, "00");
+        }
+    }
+    hex.push_str("80>");
+    let at = [(20.0, 120.0), (140.25, 120.25), (20.5, 20.5), (140.9, 20.9)];
+    let body: String = at.iter().map(|(x, y)| format!("q 100 0 0 75 {x} {y} cm /I Do Q\n")).collect();
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 260 215] /Contents 4 0 R /Resources << /XObject << /I 5 0 R >> >> >>".to_string(),
+        format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len()),
+        format!("<< /Type /XObject /Subtype /Image /Width {w} /Height {h} /BitsPerComponent 8 /ColorSpace /DeviceGray /Filter [/ASCIIHexDecode /RunLengthDecode] /Length {} >>\nstream\n{hex}\nendstream", hex.len()),
+    ];
+    let mut out = String::from("%PDF-1.7\n");
+    let mut offsets = Vec::with_capacity(objs.len());
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.push_str(&format!("{} 0 obj\n{o}\nendobj\n", i + 1));
+    }
+    let xref = out.len();
+    out.push_str(&format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1));
+    for off in offsets {
+        out.push_str(&format!("{off:010} 00000 n \n"));
+    }
+    out.push_str(&format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1));
+    let doc = Document::from_bytes(out.into_bytes(), None).unwrap();
+
+    for scale in [1.0f32, 1.64, 2.58] {
+        let scene = PageScene::build_with(&doc, 0, scale, ListOptions::default()).unwrap();
+        assert!(scene.fallback().is_none(), "drawn from the display list at {scale}x");
+        let width = (260.0 * scale).ceil() as u32;
+        let height = (215.0 * scale).ceil() as u32;
+        let target = target_texture(&gpu.device, width, height);
+        let view = target.create_view(&Default::default());
+        let placement = Placement { scene: &scene, transform: Affine::scale(f64::from(scale)), clip: None };
+        renderer.render_complete(&gpu, &view, width, height, Color::WHITE, &[placement]).unwrap();
+        let px = readback(&gpu, &target, width, height);
+        let s = f64::from(scale);
+        let gray = |x: usize, y: usize| f64::from(255 - px[4 * (y * width as usize + x)]) / 255.0;
+        let pad = (6.0 * s).ceil() as isize;
+        for (i, &(x_pt, y_pdf)) in at.iter().enumerate() {
+            let top_pt = 215.0 - (y_pdf + 75.0);
+            let bot_pt = 215.0 - y_pdf;
+            let mid_x = ((x_pt + 50.0) * s).round() as usize;
+            let mid_y = ((top_pt + 37.5) * s).round() as usize;
+            for (side, center, vertical) in [
+                ("top", top_pt * s, true),
+                ("bottom", bot_pt * s, true),
+                ("left", x_pt * s, false),
+                ("right", (x_pt + 100.0) * s, false),
+            ] {
+                let c = center.round() as isize;
+                let limit = if vertical { height } else { width } as isize;
+                let lo = (c - pad).max(0) as usize;
+                let hi = (c + pad).min(limit - 1) as usize;
+                let ink: f64 = (lo..=hi).map(|p| if vertical { gray(mid_x, p) } else { gray(p, mid_y) }).sum();
+                let thick = ink / s;
+                assert!(
+                    (0.95..=1.08).contains(&thick),
+                    "GPU at {scale}x rect {i} {side}: {thick:.3} pt (expected ~1.00 pt)"
+                );
+            }
+        }
+    }
+}
