@@ -252,10 +252,9 @@ fn say(s: &mut App, what: String) {
 /// given back to the library's ▾ as its popover closed, it took Return, opening the library
 /// again, and the stamp never went down.
 fn start_placing(s: &mut App, which: Which, tx: &mut Tx) {
-    s.edit.sp.menu_open = false;
-    super::sign::reset(s);
+    // The toolbar arrow opens the library directly, bypassing start's tool switch.
+    markup::set_tool(s, Tool::Select);
     s.edit.sp.placing = Some(which);
-    s.edit.mk.picked = None;
     tx.blur();
 }
 
