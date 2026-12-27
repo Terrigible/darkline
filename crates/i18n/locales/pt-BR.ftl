@@ -2597,9 +2597,10 @@ enc-err-nothing-restricted = Nada está restrito. Desmarque o que as pessoas nã
 
 # Flatten forms and markup dialog.
 flatten-title = Achatar formulários e marcações em “{ $name }”?
-flatten-signature-editable = Você ainda pode editar esta assinatura.
-flatten-stamp-editable = Você ainda pode editar este carimbo.
-flatten-pdf = Achatar PDF…
+flatten-save-title = Achatar as marcações antes de salvar “{ $name }”?
+flatten-save-about = Assinaturas, carimbos e outras marcações passarão a fazer parte da página. Você não poderá movê-los nem editá-los no PDF salvo.
+flatten-save-editable = Salvar sem achatar
+flatten-and-save = Achatar e salvar
 flatten-about = Eles viram parte da página: não dá mais para preencher nem editar. Desfazer funciona até você salvar.
 flatten-forms-check = { $count ->
     [one] Achatar campo de formulário ({ $count })

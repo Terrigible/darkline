@@ -2641,9 +2641,10 @@ enc-err-nothing-restricted = Ничего не ограничено. Сними�
 
 # Flatten forms and markup dialog.
 flatten-title = Встроить формы и разметку в «{ $name }»?
-flatten-signature-editable = Эту подпись ещё можно изменить.
-flatten-stamp-editable = Этот штамп ещё можно изменить.
-flatten-pdf = Встроить разметку в PDF…
+flatten-save-title = Встроить разметку перед сохранением «{ $name }»?
+flatten-save-about = Подписи, штампы и остальная разметка станут частью страницы. В сохранённом PDF их нельзя будет перемещать или редактировать.
+flatten-save-editable = Сохранить без встраивания
+flatten-and-save = Встроить и сохранить
 flatten-about = Они станут частью страницы: их больше нельзя будет заполнять или редактировать. Отмена работает до сохранения.
 flatten-forms-check = { $count ->
     [one] Встроить поле формы ({ $count })

@@ -735,10 +735,13 @@ pub fn save_as(s: &mut App) {
 /// The name given: the tab saved as a new file of that name, in the folder of the one it came
 /// from when the person may change that one, else in My Drive (a file shared to view only is
 /// usually in a folder they can't add to). Saves of the tab go to the new file from then on.
-fn save_named(s: &mut App) {
+fn save_named(s: &mut App, tx: &mut Tx) {
     let Some(typed) = s.drive_name.as_ref().map(|e| e.text.trim().to_string()).filter(|t| !t.is_empty()) else { return };
     s.drive_name = None;
-    let i = s.active;
+    crate::edit::flatten::before_save(s, s.active, tx, move |s, i, _| save_new_file(s, i, typed));
+}
+
+fn save_new_file(s: &mut App, i: usize, typed: String) {
     let Some(from) = s.tabs.get(i).map(|t| t.path.clone()) else { return };
     // A file of this device's goes to My Drive.
     let (folder, folder_keys) = with(|d| d.places.get(&from).filter(|p| p.can_edit).map(|p| (p.folder.clone(), p.folder_keys.clone()))).unwrap_or_default();
@@ -774,7 +777,7 @@ pub fn name_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .width(None)
         .autofocus()
         .on_edit(|s: &mut App| s.drive_name.get_or_insert_with(|| TextEdit::new("")))
-        .on_submit(|s: &mut App, _: &mut Tx| save_named(s));
+        .on_submit(save_named);
     let actions = rune::row()
         .w_full()
         .padding(16.0)

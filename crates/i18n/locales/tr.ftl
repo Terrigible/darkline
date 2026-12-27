@@ -2520,9 +2520,10 @@ enc-err-nothing-restricted = Hiçbir şey kısıtlanmadı. Kullanıcıların yap
 
 # Flatten forms and markup dialog.
 flatten-title = “{ $name }” içindeki formlar ve işaretlemeler düzleştirilsin mi?
-flatten-signature-editable = Bu imza hâlâ düzenlenebilir.
-flatten-stamp-editable = Bu kaşe hâlâ düzenlenebilir.
-flatten-pdf = PDF’yi düzleştir…
+flatten-save-title = “{ $name }” kaydedilmeden önce işaretlemeler düzleştirilsin mi?
+flatten-save-about = İmzalar, kaşeler ve diğer işaretlemeler sayfanın parçası olur. Kaydedilen PDF’de bunları taşıyamaz veya düzenleyemezsiniz.
+flatten-save-editable = Düzenlenebilir kaydet
+flatten-and-save = Düzleştir ve kaydet
 flatten-about = Sayfanın parçası hâline gelirler: artık doldurulamaz veya düzenlenemez. Kaydedene kadar geri alma çalışır.
 flatten-forms-check = { $count ->
     [one] Form alanını düzleştir ({ $count })

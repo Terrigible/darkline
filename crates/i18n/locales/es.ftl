@@ -2565,9 +2565,10 @@ enc-err-nothing-restricted = No hay nada restringido. Desmarca lo que no se pued
 
 # Flatten forms and markup dialog.
 flatten-title = ¿Aplanar formularios y marcas en “{ $name }”?
-flatten-signature-editable = Aún puedes editar esta firma.
-flatten-stamp-editable = Aún puedes editar este sello.
-flatten-pdf = Aplanar PDF…
+flatten-save-title = ¿Aplanar las marcas antes de guardar “{ $name }”?
+flatten-save-about = Las firmas, los sellos y las demás marcas pasarán a formar parte de la página. No podrás moverlos ni editarlos en el PDF guardado.
+flatten-save-editable = Guardar como editable
+flatten-and-save = Aplanar y guardar
 flatten-about = Pasan a formar parte de la página: ya no se pueden rellenar ni editar. Deshacer funciona hasta que guardes.
 flatten-forms-check = { $count ->
     [one] Aplanar campo de formulario ({ $count })

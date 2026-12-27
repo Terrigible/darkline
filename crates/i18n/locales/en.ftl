@@ -4238,9 +4238,10 @@ enc-err-nothing-restricted = Nothing is restricted. Uncheck what people can’t 
 
 # Flatten forms and markup dialog.
 flatten-title = Flatten forms and markup in “{ $name }”?
-flatten-signature-editable = This signature is still editable.
-flatten-stamp-editable = This stamp is still editable.
-flatten-pdf = Flatten PDF…
+flatten-save-title = Flatten markup before saving “{ $name }”?
+flatten-save-about = Signatures, stamps and other markup will become part of the page. You won’t be able to move or edit them in the saved PDF.
+flatten-save-editable = Save editable
+flatten-and-save = Flatten and save
 flatten-about = They become part of the page: no longer fillable or editable. Undo works until you save.
 flatten-forms-check = { $count ->
     [one] Flatten form field ({ $count })

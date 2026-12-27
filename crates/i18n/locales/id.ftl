@@ -2434,9 +2434,10 @@ enc-err-nothing-restricted = Tidak ada yang dibatasi. Hapus centang untuk hal ya
 
 # Flatten forms and markup dialog.
 flatten-title = Ratakan formulir dan markup di “{ $name }”?
-flatten-signature-editable = Tanda tangan ini masih bisa diedit.
-flatten-stamp-editable = Stempel ini masih bisa diedit.
-flatten-pdf = Ratakan PDF…
+flatten-save-title = Ratakan markup sebelum menyimpan “{ $name }”?
+flatten-save-about = Tanda tangan, stempel, dan markup lainnya akan menjadi bagian dari halaman. Anda tidak bisa lagi memindahkan atau mengeditnya dalam PDF yang disimpan.
+flatten-save-editable = Simpan agar bisa diedit
+flatten-and-save = Ratakan dan simpan
 flatten-about = Semuanya menjadi bagian dari halaman: tidak lagi dapat diisi atau diedit. Urungkan berfungsi sampai Anda menyimpan.
 flatten-forms-check = Ratakan kolom formulir ({ $count })
 flatten-markup-check = Ratakan semua komentar dan markup ({ $count })

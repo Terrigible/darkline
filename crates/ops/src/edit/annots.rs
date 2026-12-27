@@ -5,7 +5,7 @@
 
 use super::fonts::{FontSpec, StandardFont};
 use super::scripts::Setter;
-use super::{EditDoc, PageGeom, rect_of, rect_obj, real};
+use super::{EditDoc, Op, PageGeom, rect_of, rect_obj, real};
 use crate::pdf::{Data, Dict, Obj, Ref, StreamObj};
 use crate::util::{decode_text, encode_text, invalid};
 use kurbo::{Affine, Point};
@@ -1502,6 +1502,31 @@ fn shown(d: &EditDoc, a: &Dict) -> Option<(String, [f64; 4])> {
 /// in milliseconds; this, in microseconds).
 pub fn refs(d: &EditDoc, page: usize) -> Vec<Ref> {
     d.page(page).map(|pr| annots(d, pr).1.into_iter().filter_map(|o| if let Obj::Ref(r) = o { Some(r) } else { None }).collect()).unwrap_or_default()
+}
+
+/// Are any signatures or stamps placed since the saved state still on a page?
+/// Match their stable names: pages may have moved, and deletion and flattening
+/// leave the original placement in the undo history.
+pub fn has_new_stamps(d: &EditDoc, saved: u64) -> bool {
+    fn collect(op: &Op, names: &mut HashSet<String>) {
+        match op {
+            Op::AddStamp { id, .. } | Op::AddSignature { id, .. } => {
+                names.insert(id.clone());
+            }
+            Op::RepeatStamp { id, pages, .. } => names.extend(pages.iter().map(|p| format!("{id}-{}", p + 1))),
+            Op::Group(ops) => ops.iter().for_each(|op| collect(op, names)),
+            _ => {}
+        }
+    }
+    let mut names = HashSet::new();
+    let start = d.marks().partition_point(|&mark| mark <= saved);
+    for op in &d.history()[start..] {
+        collect(op, &mut names);
+    }
+    !names.is_empty() && (0..d.page_count()).any(|page| refs(d, page).into_iter().any(|r| {
+        let Some(a) = d.get_dict(r) else { return false };
+        a.name(b"Subtype") == Some(b"Stamp") && matches!(d.dget(&a, b"NM"), Some(Obj::Str(n)) if names.contains(&decode_text(&n)))
+    }))
 }
 
 /// Whether `list` gives annotation `r`.

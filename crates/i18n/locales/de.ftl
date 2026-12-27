@@ -2545,9 +2545,10 @@ enc-err-nothing-restricted = Nichts ist eingeschränkt. Abwählen, was nicht erl
 
 # Flatten forms and markup dialog.
 flatten-title = Formulare und Markierungen in „{ $name }“ reduzieren?
-flatten-signature-editable = Diese Signatur ist noch bearbeitbar.
-flatten-stamp-editable = Dieser Stempel ist noch bearbeitbar.
-flatten-pdf = PDF reduzieren …
+flatten-save-title = Markierungen vor dem Speichern von „{ $name }“ reduzieren?
+flatten-save-about = Signaturen, Stempel und andere Markierungen werden Teil der Seite. In der gespeicherten PDF lassen sie sich nicht mehr verschieben oder bearbeiten.
+flatten-save-editable = Bearbeitbar speichern
+flatten-and-save = Reduzieren und speichern
 flatten-about = Sie werden Teil der Seite: nicht mehr ausfüllbar oder bearbeitbar. Widerrufen funktioniert bis zum Speichern.
 flatten-forms-check = { $count ->
     [one] Formularfeld reduzieren ({ $count })

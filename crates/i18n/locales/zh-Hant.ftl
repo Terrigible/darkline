@@ -2443,9 +2443,10 @@ enc-err-nothing-restricted = 尚未限制任何項目。請取消勾選不允許
 
 # Flatten forms and markup dialog.
 flatten-title = 要在「{ $name }」中平面化表單與標示嗎？
-flatten-signature-editable = 此簽名仍可編輯。
-flatten-stamp-editable = 此印章仍可編輯。
-flatten-pdf = 平面化 PDF…
+flatten-save-title = 儲存「{ $name }」前要平面化標示嗎？
+flatten-save-about = 簽名、印章和其他標示將成為頁面的一部分。儲存 PDF 後，將無法再移動或編輯這些項目。
+flatten-save-editable = 保留可編輯狀態並儲存
+flatten-and-save = 平面化並儲存
 flatten-about = 它們會成為頁面的一部分：將無法再填寫或編輯。在儲存前仍可復原。
 flatten-forms-check = 平面化表單欄位（{ $count }）
 flatten-markup-check = 平面化所有註解與標示（{ $count }）

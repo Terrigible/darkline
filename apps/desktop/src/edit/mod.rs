@@ -54,6 +54,9 @@ pub struct Editor {
     /// it makes the tab clean again; a new edit from before it gets a mark of its own, so it can
     /// never pass for the saved state.
     saved: u64,
+    /// Last placement decision. An automatic save advances the clean point without
+    /// answering the question for the next explicit Save.
+    flatten_answered: u64,
     /// The file on disk no longer begins with the document as opened (a save wrote it whole, or
     /// to another file): saves write it whole too, and the recovery journal keeps the document's
     /// bytes as opened beside it (`recovery`).
@@ -551,7 +554,7 @@ pub(crate) fn restore_with_saved(s: &mut App, i: usize, doc: EditDoc, saved: u64
     let Ok(base) = doc.engine_document(0) else { return false };
     let Some(tab) = s.tabs.get_mut(i) else { return false };
     tab.edit.signed = doc.is_signed();
-    tab.edit.editor = Some(Editor { saved, rebased, saved_file, ..Editor::new(doc, base, keys, ckeys) });
+    tab.edit.editor = Some(Editor { saved, flatten_answered: saved, rebased, saved_file, ..Editor::new(doc, base, keys, ckeys) });
     show(s, i);
     true
 }
@@ -559,7 +562,7 @@ pub(crate) fn restore_with_saved(s: &mut App, i: usize, doc: EditDoc, saved: u64
 impl Editor {
     fn new(doc: EditDoc, base: Document, keys: Vec<u64>, ckeys: Vec<u64>) -> Self {
         Self {
-            doc, base, keys, ckeys, saved: 0, rebased: false, saved_file: None, groups: Vec::new(),
+            doc, base, keys, ckeys, saved: 0, flatten_answered: 0, rebased: false, saved_file: None, groups: Vec::new(),
             #[cfg(feature = "fs")]
             saved_pdf: None,
         }
@@ -1383,8 +1386,9 @@ pub fn save_command(s: &mut App, tx: &mut Tx) {
     if s.tab().is_some_and(|t| (t.edit.untitled && !crate::files::new_place(&t.path)) || !crate::files::has_place(&t.path)) {
         save_as_dialog(s, tx);
     } else {
-        let i = s.active;
-        save(s, i, None);
+        flatten::before_save(s, s.active, tx, |s, i, _| {
+            save(s, i, None);
+        });
     }
 }
 
@@ -1486,11 +1490,12 @@ pub fn save_as_then(s: &mut App, tx: &mut Tx, then: fn(&mut App, &mut Tx)) {
     };
     let options = FileDialogOptions { title: t::save_as_title().into(), file_name: name, directory, ..Default::default() }.filter("PDF", &["pdf"]);
     crate::files::ask_save(tx, options, move |s: &mut App, target, tx| {
-        if let Some(i) = s.tabs.iter().position(|t| t.id == id)
-            && save(s, i, Some(crate::files::path_of(&target)))
-        {
-            then(s, tx);
-        }
+        let Some(i) = s.tabs.iter().position(|t| t.id == id) else { return };
+        flatten::before_save(s, i, tx, move |s, i, tx| {
+            if save(s, i, Some(crate::files::path_of(&target))) {
+                then(s, tx);
+            }
+        });
     });
 }
 
@@ -1499,6 +1504,9 @@ pub fn save_as_then(s: &mut App, tx: &mut Tx, then: fn(&mut App, &mut Tx)) {
 /// "Save changes to …?" while closing a tab or the window with unsaved edits.
 pub fn closing_dialog(s: &App, k: &rune_kit::Kit, layer: &mut Vec<rune::El>) {
     use rune_kit::{Button, ButtonVariant, Dialog};
+    if s.edit.fl.open {
+        return;
+    }
     if let Some(id) = s.edit.signed_save
         && let Some(tab) = s.tabs.iter().find(|t| t.id == id)
     {
@@ -1622,7 +1630,7 @@ pub fn on_close_request(s: &mut App, _tx: &mut Tx) -> rune::CloseResponse {
     if s.edit.closing.is_none() {
         s.edit.discarding.clear();
     }
-    if !commit_typing(s) || defer_for_signing(s, Closing::Window) {
+    if s.edit.fl.open || !commit_typing(s) || defer_for_signing(s, Closing::Window) {
         return rune::CloseResponse::Defer;
     }
     match next_unsaved(s) {
@@ -1644,7 +1652,7 @@ pub fn on_quit_request(s: &mut App, _tx: &mut Tx) -> rune::QuitResponse {
     if s.edit.closing.is_none() {
         s.edit.discarding.clear();
     }
-    if !commit_typing(s) {
+    if s.edit.fl.open || !commit_typing(s) {
         crate::updater::view::quit_cancelled(s);
         return rune::QuitResponse::Defer;
     }
@@ -1687,26 +1695,14 @@ pub fn settle(s: &mut App, save_first: Option<bool>, tx: &mut Tx) {
         crate::files::ask_save(tx, options, move |s: &mut App, target, tx| {
             if let Some(i) = s.tabs.iter().position(|t| t.id == id) {
                 s.rail.closing = queue;
-                if save(s, i, Some(crate::files::path_of(&target))) {
-                    go_on(s, closing, tx);
-                } else if !crate::scan::defer_closing(s, id, closing) {
-                    s.edit.closing = Some(closing);
-                }
+                save_before_closing(s, i, Some(target), closing, tx);
             }
         });
         return;
     }
     if keep {
-        let id = s.tabs[i].id;
-        if !save(s, i, None) {
-            // A scan still running / recognising text defers both the save and the close
-            // continuation; otherwise keep the question up with the failure or file-changed dialog.
-            if !crate::scan::defer_closing(s, id, closing) {
-                s.edit.closing = Some(closing);
-                s.recovery.failed = None;
-            }
-            return;
-        }
+        save_before_closing(s, i, None, closing, tx);
+        return;
     } else if matches!(closing, Closing::Tab(_)) {
         s.tabs[i].edit.discarded = true;
         if let Some(ed) = s.tabs[i].edit.editor.as_mut() {
@@ -1723,6 +1719,21 @@ pub fn settle(s: &mut App, save_first: Option<bool>, tx: &mut Tx) {
         }
     }
     go_on(s, closing, tx);
+}
+
+fn save_before_closing(s: &mut App, i: usize, target: Option<crate::files::Target>, closing: Closing, tx: &mut Tx) {
+    s.edit.closing = Some(closing);
+    flatten::before_save(s, i, tx, move |s, i, tx| {
+        s.edit.closing = None;
+        let id = s.tabs[i].id;
+        if save(s, i, target.as_ref().map(crate::files::path_of)) {
+            go_on(s, closing, tx);
+        } else if !crate::scan::defer_closing(s, id, closing) {
+            // Keep the question up with the failure or file-changed dialog.
+            s.edit.closing = Some(closing);
+            s.recovery.failed = None;
+        }
+    });
 }
 
 /// Closing or quitting goes on after the tab it asked about is saved or let go: the next edited

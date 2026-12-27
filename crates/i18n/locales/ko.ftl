@@ -2443,9 +2443,10 @@ enc-err-nothing-restricted = 제한된 항목이 없습니다. 사용자가 할 
 
 # 양식 및 마크업 평탄화 대화 상자.
 flatten-title = “{ $name }”의 양식과 마크업을 평탄화하시겠습니까?
-flatten-signature-editable = 이 서명은 아직 편집할 수 있습니다.
-flatten-stamp-editable = 이 스탬프는 아직 편집할 수 있습니다.
-flatten-pdf = PDF 평탄화…
+flatten-save-title = “{ $name }”을(를) 저장하기 전에 마크업을 평탄화할까요?
+flatten-save-about = 서명, 스탬프 및 기타 마크업이 페이지의 일부가 됩니다. 저장한 PDF에서는 이동하거나 편집할 수 없습니다.
+flatten-save-editable = 편집 가능한 상태로 저장
+flatten-and-save = 평탄화 후 저장
 flatten-about = 페이지의 일부가 되어 더 이상 작성하거나 편집할 수 없습니다. 저장할 때까지 실행 취소할 수 있습니다.
 flatten-forms-check = 양식 필드 평탄화 ({ $count })
 flatten-markup-check = 모든 주석 및 마크업 평탄화 ({ $count })

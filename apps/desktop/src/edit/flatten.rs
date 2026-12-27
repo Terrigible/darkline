@@ -6,12 +6,10 @@
 use crate::app::App;
 use crate::chrome::{self, Countdown};
 use reader_i18n::t;
-use reader_ops::edit::{Op, form_author, forms};
-use reader_ops::pdf::Ref;
+use reader_ops::edit::{Op, annots, form_author, forms};
 use rune::time::Instant;
 use rune::{El, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, Checkbox, Dialog, IconButton, IconButtonVariant, Kit};
-use rune_theme_opencode::icons as ic;
+use rune_kit::{Button, ButtonVariant, Checkbox, Dialog, Kit};
 use std::cell::RefCell;
 use std::time::Duration;
 
@@ -26,7 +24,7 @@ thread_local! {
 
 #[derive(Default)]
 pub struct State {
-    offer: Option<Offer>,
+    saving: Option<PendingSave>,
     pub open: bool,
     pub forms: bool,
     pub markup: bool,
@@ -38,35 +36,44 @@ pub struct State {
     pub done: Option<(String, Instant)>,
 }
 
-struct Offer {
+type Resume = Box<dyn FnOnce(&mut App, usize, &mut Tx)>;
+
+struct PendingSave {
     tab: u64,
-    picked: (usize, Ref),
-    step: usize,
+    resume: Resume,
 }
 
-/// Let the person adjust the new mark before opening the document-wide dialog.
-pub(super) fn offer(s: &mut App) {
-    let Some(tab) = s.tab() else { return };
-    let Some(ed) = tab.edit.editor.as_ref() else { return };
-    let Some(picked) = s.edit.mk.picked else { return };
-    let Some(step) = ed.doc.history().len().checked_sub(1) else { return };
-    let offer = Offer { tab: tab.id, picked, step };
+/// Only explicit saves ask. A picker has already returned its target, so cancelling
+/// it never flattens the document. Resume the original save exactly once.
+pub(crate) fn before_save(s: &mut App, i: usize, tx: &mut Tx, resume: impl FnOnce(&mut App, usize, &mut Tx) + 'static) {
+    let Some(tab) = s.tabs.get(i) else { return };
+    if !tab.edit.editor.as_ref().is_some_and(|ed| annots::has_new_stamps(&ed.doc, ed.flatten_answered)) {
+        resume(s, i, tx);
+        return;
+    }
+    let id = tab.id;
+    s.activate(i);
+    if !super::commit_typing(s) {
+        return;
+    }
+    open_dialog(s, Some(PendingSave { tab: id, resume: Box::new(resume) }));
+}
+
+fn finish_save(s: &mut App, tx: &mut Tx, flatten: bool) {
+    let Some(pending) = s.edit.fl.saving.as_ref() else { return };
+    if s.tab().is_none_or(|t| t.id != pending.tab) {
+        close(s);
+        return;
+    }
+    if flatten && !apply(s) {
+        return;
+    }
+    if let Some(ed) = s.tabs[s.active].edit.editor.as_mut() {
+        ed.flatten_answered = ed.doc.state_mark();
+    }
+    let pending = s.edit.fl.saving.take().expect("pending save");
     close(s);
-    s.edit.fl.offer = Some(offer);
-}
-
-fn offer_text(s: &App) -> Option<&'static str> {
-    let offer = s.edit.fl.offer.as_ref()?;
-    let tab = s.tab()?;
-    if tab.id != offer.tab || s.edit.mk.picked != Some(offer.picked) || !tab.edit.dirty() {
-        return None;
-    }
-    // Moving, resizing and turning add steps. Undoing the placement removes this one.
-    match tab.edit.editor.as_ref()?.doc.history().get(offer.step)? {
-        Op::AddSignature { .. } => Some(t::flatten_signature_editable()),
-        Op::AddStamp { .. } => Some(t::flatten_stamp_editable()),
-        _ => None,
-    }
+    (pending.resume)(s, s.active, tx);
 }
 
 /// Whether the active tab has anything flattenable: a form, form fields, or an opened editor /
@@ -87,17 +94,17 @@ pub fn can_flatten(s: &App) -> bool {
 
 /// Open the flatten dialog for the active document, if it has any form widgets or annotations.
 pub fn open(s: &mut App, _tx: &mut Tx) {
-    open_dialog(s, true);
+    open_dialog(s, None);
 }
 
-fn open_dialog(s: &mut App, include_forms: bool) {
+fn open_dialog(s: &mut App, saving: Option<PendingSave>) {
     if s.tab().is_none_or(|t| t.doc.is_none()) {
         return;
     }
     let Some(ed) = super::editor(s) else { return };
     let form_count = form_author::count_form_widgets(&ed.doc);
     let markup_count = form_author::count_flattenable_annotations(&ed.doc);
-    if markup_count == 0 && (!include_forms || form_count == 0) {
+    if markup_count == 0 && form_count == 0 {
         return;
     }
     let signed = forms::certification(&ed.doc).is_some() || ed.doc.signatures() > 0;
@@ -105,7 +112,8 @@ fn open_dialog(s: &mut App, include_forms: bool) {
     close(s);
     s.popup = None;
     let st = &mut s.edit.fl;
-    st.forms = include_forms && form_count > 0;
+    st.forms = saving.is_none() && form_count > 0;
+    st.saving = saving;
     st.markup = markup_count > 0;
     st.form_count = form_count;
     st.markup_count = markup_count;
@@ -116,8 +124,10 @@ fn open_dialog(s: &mut App, include_forms: bool) {
 }
 
 pub fn close(s: &mut App) {
+    if s.edit.fl.saving.take().is_some() && s.edit.closing.is_some() {
+        super::cancel_closing(s);
+    }
     let st = &mut s.edit.fl;
-    st.offer = None;
     st.open = false;
     st.error = None;
     st.done = None;
@@ -125,20 +135,23 @@ pub fn close(s: &mut App) {
 }
 
 /// Flatten what's checked. Commits any active form input first, then applies one undoable edit.
-pub fn apply(s: &mut App) {
+fn apply(s: &mut App) -> bool {
     let (forms_sel, markup_sel, form_count, markup_count) = {
         let st = &s.edit.fl;
         (st.forms, st.markup, st.form_count, st.markup_count)
     };
     if !forms_sel && !markup_sel {
         s.edit.fl.error = Some(t::flatten_choose_one().to_string());
-        return;
+        return false;
     }
     super::forms::commit(s);
     let op = Op::Flatten { forms: forms_sel, annotations: markup_sel, pages: None };
     if super::apply(s, op).is_some() {
         if markup_sel {
             s.edit.mk.picked = None;
+        }
+        if s.edit.fl.saving.is_some() {
+            return true;
         }
         let msg = match (forms_sel, markup_sel) {
             (true, true) => t::flatten_done_both(form_count as u64, markup_count as u64),
@@ -148,8 +161,10 @@ pub fn apply(s: &mut App) {
         };
         close(s);
         s.edit.fl.done = Some((msg, Instant::now()));
+        true
     } else {
         s.edit.fl.error = s.edit.error.clone();
+        false
     }
 }
 
@@ -161,6 +176,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
     }
     let name = s.tab().map(|t| t.title.clone()).unwrap_or_default();
     let mut body = col().w_full().px(16.0).gap(12.0);
+    let saving = st.saving.is_some();
     let both = st.form_count > 0 && st.markup_count > 0;
     if both {
         let label = t::flatten_forms_check(st.form_count as u64);
@@ -177,6 +193,8 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
                 .build(k)
                 .key("flatten-forms"),
         );
+    }
+    if both && !saving {
         let label = t::flatten_markup_check(st.markup_count as u64);
         let shown = label.clone();
         body = body.child(
@@ -191,14 +209,14 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
                 .build(k)
                 .key("flatten-markup"),
         );
-    } else if st.form_count > 0 {
+    } else if st.markup_count == 0 {
         body = body.child(
             text(t::flatten_forms_check(st.form_count as u64))
                 .font(k.ty.small)
                 .color(k.c.text_muted)
                 .key("flatten-forms-summary"),
         );
-    } else if st.markup_count > 0 {
+    } else {
         body = body.child(
             text(t::flatten_markup_check(st.markup_count as u64))
                 .font(k.ty.small)
@@ -215,6 +233,25 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
     if let Some(e) = &st.error {
         body = body.child(chrome::inline_error("flatten-error", e.clone(), k).w_full());
     }
+    if saving {
+        let actions = row().w_full().padding(16.0).gap(8.0).flex_wrap().justify_end()
+            .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(close).build(k).key("flatten-cancel"))
+            .child(Button::new(t::flatten_save_editable()).variant(ButtonVariant::Neutral)
+                .on_press(|s: &mut App, tx: &mut Tx| finish_save(s, tx, false)).build(k).key("flatten-editable"))
+            .child(Button::new(t::flatten_and_save()).variant(ButtonVariant::Submit)
+                .on_press(|s: &mut App, tx: &mut Tx| finish_save(s, tx, true)).build(k).key("flatten-save"));
+        Dialog::new("flatten", t::flatten_save_title(name))
+            .close_button(false)
+            .description(t::flatten_save_about())
+            .width(500.0)
+            .fit()
+            .open(true)
+            .on_close(close)
+            .child(body)
+            .child(actions)
+            .build(k, layer);
+        return;
+    }
     let label = match (st.forms, st.markup) {
         (true, true) => t::flatten_btn_both(),
         (true, false) => t::flatten_btn_forms(),
@@ -229,7 +266,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .gap(8.0)
         .justify_end()
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(close).build(k).key("flatten-cancel"))
-        .child(Button::new(label).variant(ButtonVariant::Submit).on_press(apply).build(k).key("flatten-ok"));
+        .child(Button::new(label).variant(ButtonVariant::Submit).on_press(|s: &mut App| { apply(s); }).build(k).key("flatten-ok"));
     let title = if st.form_count > 0 && st.markup_count > 0 {
         t::flatten_title(name)
     } else if st.form_count > 0 {
@@ -249,26 +286,8 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .build(k, layer);
 }
 
-/// Offer flattening while the new mark is selected. Only count the whole PDF on request.
+/// The neutral hint pill after flattening, with its time left along the foot; hover pauses it.
 pub fn pill(s: &App, k: &Kit) -> Option<El> {
-    if let Some(words) = offer_text(s) {
-        let prompt = row()
-            .key("flatten-offer")
-            .role("status")
-            .min_h(32.0)
-            .pl(12.0)
-            .pr(4.0)
-            .gap(4.0)
-            .radius(16.0)
-            .center_y()
-            .shrink()
-            .min_w(0.0)
-            .fill(k.c.bg_base)
-            .child(text(words).font(k.ty.small_medium).color(k.c.text_base).wrap().shrink().min_w(0.0).pr(4.0))
-            .child(Button::new(t::flatten_pdf()).variant(ButtonVariant::Submit).on_press(|s: &mut App| open_dialog(s, false)).build(k).radius(12.0).key("flatten-offer-open"))
-            .child(IconButton::new(&ic::XMARK_SMALL).variant(IconButtonVariant::GhostMuted).help(t::close()).on_press(close).build(k).radius(12.0).key("flatten-offer-close"));
-        return Some(row().w_full().px(16.0).justify_center().child(k.elevate(prompt, &k.elevation.floating)));
-    }
     let (words, started) = s.edit.fl.done.as_ref()?;
     let started = *started;
     let width = rune::text::measure(words, &[], k.ty.small_medium, None).0.ceil() + 20.0;
@@ -297,12 +316,8 @@ pub fn pill(s: &App, k: &Kit) -> Option<El> {
     Some(chrome::lifted(note, k).key("flatten-pill-row").pin(Some(chrome::INSET), None, Some(chrome::INSET), Some(20.0)))
 }
 
-/// Drop the offer when the selection ends, or the done hint when its countdown ends.
+/// Drop the done hint once its 4 seconds are up (or paused by hover); true when it changed.
 pub fn poll(s: &mut App) -> bool {
-    if s.edit.fl.offer.is_some() && offer_text(s).is_none() {
-        s.edit.fl.offer = None;
-        return true;
-    }
     let Some(started) = s.edit.fl.done.as_ref().map(|(_, at)| *at) else {
         HINT.with(|h| *h.borrow_mut() = None);
         return false;

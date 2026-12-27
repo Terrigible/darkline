@@ -2443,9 +2443,10 @@ enc-err-nothing-restricted = 未限制任何操作。请取消勾选不允许他
 
 # 拼合表单和标记对话框。
 flatten-title = 要拼合“{ $name }”中的表单和标记吗？
-flatten-signature-editable = 此签名仍可编辑。
-flatten-stamp-editable = 此图章仍可编辑。
-flatten-pdf = 拼合 PDF…
+flatten-save-title = 保存“{ $name }”前拼合标记吗？
+flatten-save-about = 签名、图章和其他标记将成为页面的一部分。在保存的 PDF 中，你将无法再移动或编辑它们。
+flatten-save-editable = 保留可编辑状态并保存
+flatten-and-save = 拼合并保存
 flatten-about = 它们会成为页面的一部分：无法再填写或编辑。保存之前可以撤销。
 flatten-forms-check = 拼合 { $count } 个表单字段
 flatten-markup-check = 拼合所有注释和标记（{ $count }）

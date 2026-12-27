@@ -2443,9 +2443,10 @@ enc-err-nothing-restricted = 何も制限されていません。禁止したい
 
 # Flatten forms and markup dialog.
 flatten-title = 「{ $name }」のフォームとマークアップをフラット化しますか？
-flatten-signature-editable = この署名はまだ編集できます。
-flatten-stamp-editable = このスタンプはまだ編集できます。
-flatten-pdf = PDF をフラット化…
+flatten-save-title = 「{ $name }」の保存前にマークアップをフラット化しますか？
+flatten-save-about = 署名、スタンプなどのマークアップがページの一部になります。保存した PDF では移動や編集ができなくなります。
+flatten-save-editable = 編集可能なまま保存
+flatten-and-save = フラット化して保存
 flatten-about = ページの一部になり、入力や編集はできなくなります。保存するまで取り消せます。
 flatten-forms-check = フォームフィールドをフラット化（{ $count }）
 flatten-markup-check = すべてのコメントとマークアップをフラット化（{ $count }）

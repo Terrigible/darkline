@@ -2597,9 +2597,10 @@ enc-err-nothing-restricted = Rien n’est restreint. Décochez ce que les utilis
 
 # Flatten forms and markup dialog.
 flatten-title = Aplatir les formulaires et les annotations dans « { $name } » ?
-flatten-signature-editable = Vous pouvez encore modifier cette signature.
-flatten-stamp-editable = Vous pouvez encore modifier ce tampon.
-flatten-pdf = Aplatir le PDF…
+flatten-save-title = Aplatir les annotations avant d’enregistrer « { $name } » ?
+flatten-save-about = Les signatures, tampons et autres annotations feront partie de la page. Vous ne pourrez plus les déplacer ni les modifier dans le PDF enregistré.
+flatten-save-editable = Enregistrer sans aplatir
+flatten-and-save = Aplatir et enregistrer
 flatten-about = Ils font désormais partie de la page : ils ne sont plus remplissables ni modifiables. L’annulation fonctionne jusqu’à l’enregistrement.
 flatten-forms-check = { $count ->
     [one] Aplatir le champ de formulaire ({ $count })

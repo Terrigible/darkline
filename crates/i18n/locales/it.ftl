@@ -2596,9 +2596,10 @@ enc-err-nothing-restricted = Nulla è limitato. Deseleziona ciò che gli utenti 
 
 # Flatten forms and markup dialog.
 flatten-title = Appiattire moduli e annotazioni in “{ $name }”?
-flatten-signature-editable = Puoi ancora modificare questa firma.
-flatten-stamp-editable = Puoi ancora modificare questo timbro.
-flatten-pdf = Appiattisci PDF…
+flatten-save-title = Appiattire le annotazioni prima di salvare “{ $name }”?
+flatten-save-about = Firme, timbri e altre annotazioni diventeranno parte della pagina. Non potrai più spostarli o modificarli nel PDF salvato.
+flatten-save-editable = Salva senza appiattire
+flatten-and-save = Appiattisci e salva
 flatten-about = Diventano parte della pagina: non più compilabili o modificabili. Annulla funziona finché non salvi.
 flatten-forms-check = { $count ->
     [one] Appiattisci campo modulo ({ $count })

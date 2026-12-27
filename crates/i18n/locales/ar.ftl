@@ -2704,9 +2704,10 @@ enc-err-same-password = استخدم كلمة سر مختلفة عن كلمة س
 enc-err-nothing-restricted = لا شيء مقيّد. أزل تحديد ما لا يمكن للمستخدمين فعله.
 
 flatten-title = تسطيح النماذج والعلامات في «{ $name }»؟
-flatten-signature-editable = لا يزال بإمكانك تعديل هذا التوقيع.
-flatten-stamp-editable = لا يزال بإمكانك تعديل هذا الختم.
-flatten-pdf = تسطيح ملف PDF…
+flatten-save-title = هل تريد تسطيح العلامات قبل حفظ «{ $name }»؟
+flatten-save-about = ستصبح التوقيعات والأختام والعلامات الأخرى جزءًا من الصفحة. لن تتمكن من نقلها أو تعديلها في ملف PDF المحفوظ.
+flatten-save-editable = حفظ بدون تسطيح
+flatten-and-save = تسطيح وحفظ
 flatten-about = تصبح جزءًا من الصفحة: غير قابلة للملء أو التعديل بعد الآن. يبقى التراجع متاحًا إلى أن تحفظ.
 flatten-forms-check = { $count ->
     [zero] تسطيح حقول النموذج ({ $count })
