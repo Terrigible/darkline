@@ -2545,29 +2545,29 @@ enc-err-nothing-restricted = Nichts ist eingeschränkt. Abwählen, was nicht erl
 
 # Flatten forms and markup dialog.
 flatten-title = Formulare und Markierungen in „{ $name }“ reduzieren?
+flatten-signature-editable = Diese Signatur ist noch bearbeitbar.
+flatten-stamp-editable = Dieser Stempel ist noch bearbeitbar.
+flatten-pdf = PDF reduzieren …
 flatten-about = Sie werden Teil der Seite: nicht mehr ausfüllbar oder bearbeitbar. Widerrufen funktioniert bis zum Speichern.
 flatten-forms-check = { $count ->
     [one] Formularfeld reduzieren ({ $count })
    *[other] Formularfelder reduzieren ({ $count })
 }
-flatten-markup-check = { $count ->
-    [one] Kommentar und Markierung reduzieren ({ $count })
-   *[other] Kommentare und Markierungen reduzieren ({ $count })
-}
+flatten-markup-check = Alle Kommentare und Markierungen reduzieren ({ $count })
 flatten-scripts-warn = Dieses Formular führt Skripte aus (Berechnungen, Prüfungen). Reduzierte Felder führen sie nicht mehr aus.
 flatten-signed-warn = Die digitalen Signaturen sind danach nicht mehr gültig.
 flatten-btn-both = Formulare und Markierungen reduzieren
 flatten-btn-forms = Formularfelder reduzieren
 flatten-btn-markup = Markierungen reduzieren
 flatten-choose-one = Auswählen, was reduziert werden soll.
-flatten-done-both = { $forms } Felder und { $markup } Kommentare reduziert
+flatten-done-both = Formularfelder ({ $forms }) und Anmerkungen ({ $markup }) reduziert
 flatten-done-forms = { $count ->
     [one] { $count } Formularfeld reduziert
    *[other] { $count } Formularfelder reduziert
 }
 flatten-done-markup = { $count ->
-    [one] { $count } Kommentar reduziert
-   *[other] { $count } Kommentare reduziert
+    [one] { $count } Anmerkung reduziert
+   *[other] { $count } Anmerkungen reduziert
 }
 
 # Export pages as images & embedded images dialogs.

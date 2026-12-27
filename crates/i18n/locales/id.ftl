@@ -2434,18 +2434,21 @@ enc-err-nothing-restricted = Tidak ada yang dibatasi. Hapus centang untuk hal ya
 
 # Flatten forms and markup dialog.
 flatten-title = Ratakan formulir dan markup di “{ $name }”?
+flatten-signature-editable = Tanda tangan ini masih bisa diedit.
+flatten-stamp-editable = Stempel ini masih bisa diedit.
+flatten-pdf = Ratakan PDF…
 flatten-about = Semuanya menjadi bagian dari halaman: tidak lagi dapat diisi atau diedit. Urungkan berfungsi sampai Anda menyimpan.
 flatten-forms-check = Ratakan kolom formulir ({ $count })
-flatten-markup-check = Ratakan komentar dan markup ({ $count })
+flatten-markup-check = Ratakan semua komentar dan markup ({ $count })
 flatten-scripts-warn = Formulir ini menjalankan skrip (perhitungan, pemeriksaan). Kolom yang telah diratakan tidak lagi menjalankannya.
 flatten-signed-warn = Tanda tangan digitalnya tidak akan lagi valid.
 flatten-btn-both = Ratakan formulir dan markup
 flatten-btn-forms = Ratakan kolom formulir
 flatten-btn-markup = Ratakan markup
 flatten-choose-one = Pilih yang akan diratakan.
-flatten-done-both = { $forms } kolom dan { $markup } komentar telah diratakan
+flatten-done-both = { $forms } kolom dan { $markup } anotasi telah diratakan
 flatten-done-forms = { $count } kolom formulir telah diratakan
-flatten-done-markup = { $count } komentar telah diratakan
+flatten-done-markup = { $count } anotasi telah diratakan
 
 # Export pages as images & embedded images dialogs.
 img-export-format = Format

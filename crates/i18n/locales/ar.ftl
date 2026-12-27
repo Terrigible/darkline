@@ -2704,6 +2704,9 @@ enc-err-same-password = استخدم كلمة سر مختلفة عن كلمة س
 enc-err-nothing-restricted = لا شيء مقيّد. أزل تحديد ما لا يمكن للمستخدمين فعله.
 
 flatten-title = تسطيح النماذج والعلامات في «{ $name }»؟
+flatten-signature-editable = لا يزال بإمكانك تعديل هذا التوقيع.
+flatten-stamp-editable = لا يزال بإمكانك تعديل هذا الختم.
+flatten-pdf = تسطيح ملف PDF…
 flatten-about = تصبح جزءًا من الصفحة: غير قابلة للملء أو التعديل بعد الآن. يبقى التراجع متاحًا إلى أن تحفظ.
 flatten-forms-check = { $count ->
     [zero] تسطيح حقول النموذج ({ $count })
@@ -2713,21 +2716,14 @@ flatten-forms-check = { $count ->
     [many] تسطيح حقول النموذج ({ $count })
    *[other] تسطيح حقول النموذج ({ $count })
 }
-flatten-markup-check = { $count ->
-    [zero] تسطيح التعليقات والعلامات ({ $count })
-    [one] تسطيح تعليق وعلامة ({ $count })
-    [two] تسطيح تعليقين وعلامتين ({ $count })
-    [few] تسطيح التعليقات والعلامات ({ $count })
-    [many] تسطيح التعليقات والعلامات ({ $count })
-   *[other] تسطيح التعليقات والعلامات ({ $count })
-}
+flatten-markup-check = تسطيح كل التعليقات والعلامات ({ $count })
 flatten-scripts-warn = يشغّل هذا النموذج نصوصًا برمجية (حسابات وفحوص). تتوقف الحقول المسطّحة عن تشغيلها.
 flatten-signed-warn = ستبطل توقيعاته الرقمية.
 flatten-btn-both = تسطيح النماذج والعلامات
 flatten-btn-forms = تسطيح حقول النموذج
 flatten-btn-markup = تسطيح العلامات
 flatten-choose-one = اختر ما تريد تسطيته.
-flatten-done-both = سُطّح { $forms } من حقول النموذج و{ $markup } من التعليقات
+flatten-done-both = سُطّح { $forms } من حقول النموذج و{ $markup } من التعليقات التوضيحية
 flatten-done-forms = { $count ->
     [zero] لم يُسطَّح أي حقل نموذج
     [one] تم تسطيح حقل نموذج واحد
@@ -2737,12 +2733,12 @@ flatten-done-forms = { $count ->
    *[other] تم تسطيح { $count } حقل نموذج
 }
 flatten-done-markup = { $count ->
-    [zero] لم يُسطَّح أي تعليق
-    [one] تم تسطيح تعليق واحد
-    [two] تم تسطيح تعليقين
-    [few] تم تسطيح { $count } تعليقات
-    [many] تم تسطيح { $count } تعليق
-   *[other] تم تسطيح { $count } تعليق
+    [zero] لم يُسطَّح أي تعليق توضيحي
+    [one] تم تسطيح تعليق توضيحي واحد
+    [two] تم تسطيح تعليقين توضيحيين
+    [few] تم تسطيح { $count } تعليقات توضيحية
+    [many] تم تسطيح { $count } تعليقًا توضيحيًا
+   *[other] تم تسطيح { $count } تعليق توضيحي
 }
 
 img-export-format = التنسيق

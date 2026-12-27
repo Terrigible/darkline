@@ -2531,22 +2531,22 @@ enc-err-nothing-restricted = कुछ भी प्रतिबंधित न
 
 # फ़ॉर्म और मार्कअप फ़्लैटन करने का डायलॉग।
 flatten-title = “{ $name }” में फ़ॉर्म और मार्कअप फ़्लैटन करें?
+flatten-signature-editable = आप अब भी इस हस्ताक्षर को बदल सकते हैं।
+flatten-stamp-editable = आप अब भी इस स्टांप को बदल सकते हैं।
+flatten-pdf = PDF फ़्लैटन करें…
 flatten-about = ये पृष्ठ का हिस्सा बन जाते हैं: अब भरे या संपादित नहीं किए जा सकते। सहेजने तक पूर्ववत करना काम करता है।
 flatten-forms-check = { $count ->
     [one] फ़ॉर्म फ़ील्ड फ़्लैटन करें ({ $count })
    *[other] फ़ॉर्म फ़ील्ड फ़्लैटन करें ({ $count })
 }
-flatten-markup-check = { $count ->
-    [one] टिप्पणी और मार्कअप फ़्लैटन करें ({ $count })
-   *[other] टिप्पणियाँ और मार्कअप फ़्लैटन करें ({ $count })
-}
+flatten-markup-check = सभी टिप्पणियाँ और मार्कअप फ़्लैटन करें ({ $count })
 flatten-scripts-warn = यह फ़ॉर्म स्क्रिप्ट (गणनाएँ, जाँच) चलाता है। फ़्लैटन की गई फ़ील्ड उन्हें चलाना बंद कर देती हैं।
 flatten-signed-warn = इसके डिजिटल हस्ताक्षर अब मान्य नहीं रहेंगे।
 flatten-btn-both = फ़ॉर्म और मार्कअप फ़्लैटन करें
 flatten-btn-forms = फ़ॉर्म फ़ील्ड फ़्लैटन करें
 flatten-btn-markup = मार्कअप फ़्लैटन करें
 flatten-choose-one = चुनें कि क्या फ़्लैटन करना है।
-flatten-done-both = { $forms } फ़ील्ड और { $markup } टिप्पणियाँ फ़्लैटन की गईं
+flatten-done-both = फ़ॉर्म फ़ील्ड ({ $forms }) और टिप्पणियाँ ({ $markup }) फ़्लैटन की गईं
 flatten-done-forms = { $count ->
     [one] { $count } फ़ॉर्म फ़ील्ड फ़्लैटन की गई
    *[other] { $count } फ़ॉर्म फ़ील्ड फ़्लैटन की गईं

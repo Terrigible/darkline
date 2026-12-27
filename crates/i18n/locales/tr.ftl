@@ -2520,29 +2520,29 @@ enc-err-nothing-restricted = Hiçbir şey kısıtlanmadı. Kullanıcıların yap
 
 # Flatten forms and markup dialog.
 flatten-title = “{ $name }” içindeki formlar ve işaretlemeler düzleştirilsin mi?
+flatten-signature-editable = Bu imza hâlâ düzenlenebilir.
+flatten-stamp-editable = Bu kaşe hâlâ düzenlenebilir.
+flatten-pdf = PDF’yi düzleştir…
 flatten-about = Sayfanın parçası hâline gelirler: artık doldurulamaz veya düzenlenemez. Kaydedene kadar geri alma çalışır.
 flatten-forms-check = { $count ->
     [one] Form alanını düzleştir ({ $count })
    *[other] Form alanlarını düzleştir ({ $count })
 }
-flatten-markup-check = { $count ->
-    [one] Yorumu ve işaretlemeyi düzleştir ({ $count })
-   *[other] Yorumları ve işaretlemeleri düzleştir ({ $count })
-}
+flatten-markup-check = Tüm yorumları ve işaretlemeleri düzleştir ({ $count })
 flatten-scripts-warn = Bu form betik çalıştırır (hesaplamalar, denetimler). Düzleştirilen alanlar bunları çalıştırmayı bırakır.
 flatten-signed-warn = Dijital imzaları artık geçerli olmayacak.
 flatten-btn-both = Formları ve işaretlemeleri düzleştir
 flatten-btn-forms = Form alanlarını düzleştir
 flatten-btn-markup = İşaretlemeleri düzleştir
 flatten-choose-one = Düzleştirilecek olanları seçin.
-flatten-done-both = { $forms } alan ve { $markup } yorum düzleştirildi
+flatten-done-both = { $forms } alan ve { $markup } açıklama düzleştirildi
 flatten-done-forms = { $count ->
     [one] { $count } form alanı düzleştirildi
    *[other] { $count } form alanı düzleştirildi
 }
 flatten-done-markup = { $count ->
-    [one] { $count } yorum düzleştirildi
-   *[other] { $count } yorum düzleştirildi
+    [one] { $count } açıklama düzleştirildi
+   *[other] { $count } açıklama düzleştirildi
 }
 
 # Export pages as images & embedded images dialogs.

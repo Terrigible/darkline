@@ -2597,33 +2597,32 @@ enc-err-nothing-restricted = Rien n’est restreint. Décochez ce que les utilis
 
 # Flatten forms and markup dialog.
 flatten-title = Aplatir les formulaires et les annotations dans « { $name } » ?
+flatten-signature-editable = Vous pouvez encore modifier cette signature.
+flatten-stamp-editable = Vous pouvez encore modifier ce tampon.
+flatten-pdf = Aplatir le PDF…
 flatten-about = Ils font désormais partie de la page : ils ne sont plus remplissables ni modifiables. L’annulation fonctionne jusqu’à l’enregistrement.
 flatten-forms-check = { $count ->
     [one] Aplatir le champ de formulaire ({ $count })
     [many] Aplatir les champs de formulaire ({ $count })
    *[other] Aplatir les champs de formulaire ({ $count })
 }
-flatten-markup-check = { $count ->
-    [one] Aplatir le commentaire et l’annotation ({ $count })
-    [many] Aplatir les commentaires et les annotations ({ $count })
-   *[other] Aplatir les commentaires et les annotations ({ $count })
-}
+flatten-markup-check = Aplatir tous les commentaires et annotations ({ $count })
 flatten-scripts-warn = Ce formulaire exécute des scripts (calculs, vérifications). Une fois les champs aplatis, ils ne les exécutent plus.
 flatten-signed-warn = Ses signatures numériques ne seront plus valides.
 flatten-btn-both = Aplatir les formulaires et les annotations
 flatten-btn-forms = Aplatir les champs de formulaire
 flatten-btn-markup = Aplatir les annotations
 flatten-choose-one = Choisissez ce qu’il faut aplatir.
-flatten-done-both = { $forms } champs et { $markup } commentaires aplatis
+flatten-done-both = Champs de formulaire ({ $forms }) et annotations ({ $markup }) aplatis
 flatten-done-forms = { $count ->
     [one] { $count } champ de formulaire aplati
     [many] { $count } de champs de formulaire aplatis
    *[other] { $count } champs de formulaire aplatis
 }
 flatten-done-markup = { $count ->
-    [one] { $count } commentaire aplati
-    [many] { $count } de commentaires aplatis
-   *[other] { $count } commentaires aplatis
+    [one] { $count } annotation aplatie
+    [many] { $count } d’annotations aplaties
+   *[other] { $count } annotations aplaties
 }
 
 # Export pages as images & embedded images dialogs.

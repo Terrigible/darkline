@@ -2596,29 +2596,29 @@ enc-err-nothing-restricted = Nulla è limitato. Deseleziona ciò che gli utenti 
 
 # Flatten forms and markup dialog.
 flatten-title = Appiattire moduli e annotazioni in “{ $name }”?
+flatten-signature-editable = Puoi ancora modificare questa firma.
+flatten-stamp-editable = Puoi ancora modificare questo timbro.
+flatten-pdf = Appiattisci PDF…
 flatten-about = Diventano parte della pagina: non più compilabili o modificabili. Annulla funziona finché non salvi.
 flatten-forms-check = { $count ->
     [one] Appiattisci campo modulo ({ $count })
    *[other] Appiattisci campi modulo ({ $count })
 }
-flatten-markup-check = { $count ->
-    [one] Appiattisci commento e annotazione ({ $count })
-   *[other] Appiattisci commenti e annotazioni ({ $count })
-}
+flatten-markup-check = Appiattisci tutti i commenti e le annotazioni ({ $count })
 flatten-scripts-warn = Questo modulo esegue script (calcoli, controlli). I campi appiattiti smettono di eseguirli.
 flatten-signed-warn = Le sue firme digitali non saranno più valide.
 flatten-btn-both = Appiattisci moduli e annotazioni
 flatten-btn-forms = Appiattisci campi modulo
 flatten-btn-markup = Appiattisci annotazioni
 flatten-choose-one = Scegli cosa appiattire.
-flatten-done-both = Appiattiti { $forms } campi e { $markup } commenti
+flatten-done-both = Appiattiti campi modulo ({ $forms }) e annotazioni ({ $markup })
 flatten-done-forms = { $count ->
     [one] Appiattito { $count } campo modulo
    *[other] Appiattiti { $count } campi modulo
 }
 flatten-done-markup = { $count ->
-    [one] Appiattito { $count } commento
-   *[other] Appiattiti { $count } commenti
+    [one] Appiattita { $count } annotazione
+   *[other] Appiattite { $count } annotazioni
 }
 
 # Export pages as images & embedded images dialogs.

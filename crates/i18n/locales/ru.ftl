@@ -2641,6 +2641,9 @@ enc-err-nothing-restricted = Ничего не ограничено. Сними�
 
 # Flatten forms and markup dialog.
 flatten-title = Встроить формы и разметку в «{ $name }»?
+flatten-signature-editable = Эту подпись ещё можно изменить.
+flatten-stamp-editable = Этот штамп ещё можно изменить.
+flatten-pdf = Встроить разметку в PDF…
 flatten-about = Они станут частью страницы: их больше нельзя будет заполнять или редактировать. Отмена работает до сохранения.
 flatten-forms-check = { $count ->
     [one] Встроить поле формы ({ $count })
@@ -2648,19 +2651,14 @@ flatten-forms-check = { $count ->
     [many] Встроить поля формы ({ $count })
    *[other] Встроить поля формы ({ $count })
 }
-flatten-markup-check = { $count ->
-    [one] Встроить комментарий и разметку ({ $count })
-    [few] Встроить комментарии и разметку ({ $count })
-    [many] Встроить комментарии и разметку ({ $count })
-   *[other] Встроить комментарии и разметку ({ $count })
-}
+flatten-markup-check = Встроить все комментарии и разметку ({ $count })
 flatten-scripts-warn = В этой форме выполняются скрипты (расчёты, проверки). У встроенных полей они перестанут работать.
 flatten-signed-warn = Её цифровые подписи станут недействительными.
 flatten-btn-both = Встроить формы и разметку
 flatten-btn-forms = Встроить поля формы
 flatten-btn-markup = Встроить разметку
 flatten-choose-one = Выберите, что встроить.
-flatten-done-both = Встроено полей формы: { $forms }, комментариев: { $markup }
+flatten-done-both = Встроено полей формы: { $forms }, аннотаций: { $markup }
 flatten-done-forms = { $count ->
     [one] Встроено { $count } поле формы
     [few] Встроено { $count } поля формы
@@ -2668,10 +2666,10 @@ flatten-done-forms = { $count ->
    *[other] Встроено { $count } поля формы
 }
 flatten-done-markup = { $count ->
-    [one] Встроен { $count } комментарий
-    [few] Встроено { $count } комментария
-    [many] Встроено { $count } комментариев
-   *[other] Встроено { $count } комментария
+    [one] Встроена { $count } аннотация
+    [few] Встроено { $count } аннотации
+    [many] Встроено { $count } аннотаций
+   *[other] Встроено { $count } аннотации
 }
 
 # Export pages as images & embedded images dialogs.

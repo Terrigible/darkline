@@ -2597,29 +2597,29 @@ enc-err-nothing-restricted = Nada está restrito. Desmarque o que as pessoas nã
 
 # Flatten forms and markup dialog.
 flatten-title = Achatar formulários e marcações em “{ $name }”?
+flatten-signature-editable = Você ainda pode editar esta assinatura.
+flatten-stamp-editable = Você ainda pode editar este carimbo.
+flatten-pdf = Achatar PDF…
 flatten-about = Eles viram parte da página: não dá mais para preencher nem editar. Desfazer funciona até você salvar.
 flatten-forms-check = { $count ->
     [one] Achatar campo de formulário ({ $count })
    *[other] Achatar campos de formulário ({ $count })
 }
-flatten-markup-check = { $count ->
-    [one] Achatar comentário e marcação ({ $count })
-   *[other] Achatar comentários e marcações ({ $count })
-}
+flatten-markup-check = Achatar todos os comentários e marcações ({ $count })
 flatten-scripts-warn = Este formulário executa scripts (cálculos, verificações). Campos achatados deixam de executá-los.
 flatten-signed-warn = As assinaturas digitais dele deixarão de ser válidas.
 flatten-btn-both = Achatar formulários e marcações
 flatten-btn-forms = Achatar campos de formulário
 flatten-btn-markup = Achatar marcações
 flatten-choose-one = Escolha o que achatar.
-flatten-done-both = { $forms } campos e { $markup } comentários achatados
+flatten-done-both = Campos de formulário ({ $forms }) e anotações ({ $markup }) achatados
 flatten-done-forms = { $count ->
     [one] { $count } campo de formulário achatado
    *[other] { $count } campos de formulário achatados
 }
 flatten-done-markup = { $count ->
-    [one] { $count } comentário achatado
-   *[other] { $count } comentários achatados
+    [one] { $count } anotação achatada
+   *[other] { $count } anotações achatadas
 }
 
 # Export pages as images & embedded images dialogs.

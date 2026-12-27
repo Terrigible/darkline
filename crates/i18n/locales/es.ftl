@@ -2565,29 +2565,29 @@ enc-err-nothing-restricted = No hay nada restringido. Desmarca lo que no se pued
 
 # Flatten forms and markup dialog.
 flatten-title = ¿Aplanar formularios y marcas en “{ $name }”?
+flatten-signature-editable = Aún puedes editar esta firma.
+flatten-stamp-editable = Aún puedes editar este sello.
+flatten-pdf = Aplanar PDF…
 flatten-about = Pasan a formar parte de la página: ya no se pueden rellenar ni editar. Deshacer funciona hasta que guardes.
 flatten-forms-check = { $count ->
     [one] Aplanar campo de formulario ({ $count })
    *[other] Aplanar campos de formulario ({ $count })
 }
-flatten-markup-check = { $count ->
-    [one] Aplanar comentario y marca ({ $count })
-   *[other] Aplanar comentarios y marcas ({ $count })
-}
+flatten-markup-check = Aplanar todos los comentarios y marcas ({ $count })
 flatten-scripts-warn = Este formulario ejecuta scripts (cálculos, comprobaciones). Los campos aplanados dejan de ejecutarlos.
 flatten-signed-warn = Sus firmas digitales dejarán de ser válidas.
 flatten-btn-both = Aplanar formularios y marcas
 flatten-btn-forms = Aplanar campos de formulario
 flatten-btn-markup = Aplanar marcas
 flatten-choose-one = Elige qué aplanar.
-flatten-done-both = Se aplanaron { $forms } campos y { $markup } comentarios
+flatten-done-both = Se aplanaron los campos de formulario ({ $forms }) y las anotaciones ({ $markup })
 flatten-done-forms = { $count ->
     [one] Se aplanó { $count } campo de formulario
    *[other] Se aplanaron { $count } campos de formulario
 }
 flatten-done-markup = { $count ->
-    [one] Se aplanó { $count } comentario
-   *[other] Se aplanaron { $count } comentarios
+    [one] Se aplanó { $count } anotación
+   *[other] Se aplanaron { $count } anotaciones
 }
 
 # Export pages as images & embedded images dialogs.

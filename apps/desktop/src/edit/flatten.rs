@@ -7,9 +7,11 @@ use crate::app::App;
 use crate::chrome::{self, Countdown};
 use reader_i18n::t;
 use reader_ops::edit::{Op, form_author, forms};
+use reader_ops::pdf::Ref;
 use rune::time::Instant;
 use rune::{El, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, Checkbox, Dialog, Kit};
+use rune_kit::{Button, ButtonVariant, Checkbox, Dialog, IconButton, IconButtonVariant, Kit};
+use rune_theme_opencode::icons as ic;
 use std::cell::RefCell;
 use std::time::Duration;
 
@@ -24,6 +26,7 @@ thread_local! {
 
 #[derive(Default)]
 pub struct State {
+    offer: Option<Offer>,
     pub open: bool,
     pub forms: bool,
     pub markup: bool,
@@ -33,6 +36,37 @@ pub struct State {
     pub signed: bool,
     pub error: Option<String>,
     pub done: Option<(String, Instant)>,
+}
+
+struct Offer {
+    tab: u64,
+    picked: (usize, Ref),
+    step: usize,
+}
+
+/// Let the person adjust the new mark before opening the document-wide dialog.
+pub(super) fn offer(s: &mut App) {
+    let Some(tab) = s.tab() else { return };
+    let Some(ed) = tab.edit.editor.as_ref() else { return };
+    let Some(picked) = s.edit.mk.picked else { return };
+    let Some(step) = ed.doc.history().len().checked_sub(1) else { return };
+    let offer = Offer { tab: tab.id, picked, step };
+    close(s);
+    s.edit.fl.offer = Some(offer);
+}
+
+fn offer_text(s: &App) -> Option<&'static str> {
+    let offer = s.edit.fl.offer.as_ref()?;
+    let tab = s.tab()?;
+    if tab.id != offer.tab || s.edit.mk.picked != Some(offer.picked) || !tab.edit.dirty() {
+        return None;
+    }
+    // Moving, resizing and turning add steps. Undoing the placement removes this one.
+    match tab.edit.editor.as_ref()?.doc.history().get(offer.step)? {
+        Op::AddSignature { .. } => Some(t::flatten_signature_editable()),
+        Op::AddStamp { .. } => Some(t::flatten_stamp_editable()),
+        _ => None,
+    }
 }
 
 /// Whether the active tab has anything flattenable: a form, form fields, or an opened editor /
@@ -53,13 +87,17 @@ pub fn can_flatten(s: &App) -> bool {
 
 /// Open the flatten dialog for the active document, if it has any form widgets or annotations.
 pub fn open(s: &mut App, _tx: &mut Tx) {
+    open_dialog(s, true);
+}
+
+fn open_dialog(s: &mut App, include_forms: bool) {
     if s.tab().is_none_or(|t| t.doc.is_none()) {
         return;
     }
     let Some(ed) = super::editor(s) else { return };
     let form_count = form_author::count_form_widgets(&ed.doc);
     let markup_count = form_author::count_flattenable_annotations(&ed.doc);
-    if form_count == 0 && markup_count == 0 {
+    if markup_count == 0 && (!include_forms || form_count == 0) {
         return;
     }
     let signed = forms::certification(&ed.doc).is_some() || ed.doc.signatures() > 0;
@@ -67,7 +105,7 @@ pub fn open(s: &mut App, _tx: &mut Tx) {
     close(s);
     s.popup = None;
     let st = &mut s.edit.fl;
-    st.forms = form_count > 0;
+    st.forms = include_forms && form_count > 0;
     st.markup = markup_count > 0;
     st.form_count = form_count;
     st.markup_count = markup_count;
@@ -79,6 +117,7 @@ pub fn open(s: &mut App, _tx: &mut Tx) {
 
 pub fn close(s: &mut App) {
     let st = &mut s.edit.fl;
+    st.offer = None;
     st.open = false;
     st.error = None;
     st.done = None;
@@ -98,6 +137,9 @@ pub fn apply(s: &mut App) {
     super::forms::commit(s);
     let op = Op::Flatten { forms: forms_sel, annotations: markup_sel, pages: None };
     if super::apply(s, op).is_some() {
+        if markup_sel {
+            s.edit.mk.picked = None;
+        }
         let msg = match (forms_sel, markup_sel) {
             (true, true) => t::flatten_done_both(form_count as u64, markup_count as u64),
             (true, false) => t::flatten_done_forms(form_count as u64),
@@ -164,7 +206,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
                 .key("flatten-markup-summary"),
         );
     }
-    if st.has_scripts {
+    if st.forms && st.has_scripts {
         body = body.child(text(t::flatten_scripts_warn()).font(k.ty.small).color(k.c.warning.fg).wrap().w_full().key("flatten-scripts-warn"));
     }
     if st.signed {
@@ -207,8 +249,26 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .build(k, layer);
 }
 
-/// The neutral hint pill after flattening, with its time left along the foot; hover pauses it.
+/// Offer flattening while the new mark is selected. Only count the whole PDF on request.
 pub fn pill(s: &App, k: &Kit) -> Option<El> {
+    if let Some(words) = offer_text(s) {
+        let prompt = row()
+            .key("flatten-offer")
+            .role("status")
+            .min_h(32.0)
+            .pl(12.0)
+            .pr(4.0)
+            .gap(4.0)
+            .radius(16.0)
+            .center_y()
+            .shrink()
+            .min_w(0.0)
+            .fill(k.c.bg_base)
+            .child(text(words).font(k.ty.small_medium).color(k.c.text_base).wrap().shrink().min_w(0.0).pr(4.0))
+            .child(Button::new(t::flatten_pdf()).variant(ButtonVariant::Submit).on_press(|s: &mut App| open_dialog(s, false)).build(k).radius(12.0).key("flatten-offer-open"))
+            .child(IconButton::new(&ic::XMARK_SMALL).variant(IconButtonVariant::GhostMuted).help(t::close()).on_press(close).build(k).radius(12.0).key("flatten-offer-close"));
+        return Some(row().w_full().px(16.0).justify_center().child(k.elevate(prompt, &k.elevation.floating)));
+    }
     let (words, started) = s.edit.fl.done.as_ref()?;
     let started = *started;
     let width = rune::text::measure(words, &[], k.ty.small_medium, None).0.ceil() + 20.0;
@@ -237,8 +297,12 @@ pub fn pill(s: &App, k: &Kit) -> Option<El> {
     Some(chrome::lifted(note, k).key("flatten-pill-row").pin(Some(chrome::INSET), None, Some(chrome::INSET), Some(20.0)))
 }
 
-/// Drop the done hint once its 4 seconds are up (or paused by hover); true when it changed.
+/// Drop the offer when the selection ends, or the done hint when its countdown ends.
 pub fn poll(s: &mut App) -> bool {
+    if s.edit.fl.offer.is_some() && offer_text(s).is_none() {
+        s.edit.fl.offer = None;
+        return true;
+    }
     let Some(started) = s.edit.fl.done.as_ref().map(|(_, at)| *at) else {
         HINT.with(|h| *h.borrow_mut() = None);
         return false;

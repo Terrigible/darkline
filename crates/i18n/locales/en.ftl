@@ -4238,29 +4238,29 @@ enc-err-nothing-restricted = Nothing is restricted. Uncheck what people can’t 
 
 # Flatten forms and markup dialog.
 flatten-title = Flatten forms and markup in “{ $name }”?
+flatten-signature-editable = This signature is still editable.
+flatten-stamp-editable = This stamp is still editable.
+flatten-pdf = Flatten PDF…
 flatten-about = They become part of the page: no longer fillable or editable. Undo works until you save.
 flatten-forms-check = { $count ->
     [one] Flatten form field ({ $count })
    *[other] Flatten form fields ({ $count })
 }
-flatten-markup-check = { $count ->
-    [one] Flatten comment and markup ({ $count })
-   *[other] Flatten comments and markup ({ $count })
-}
+flatten-markup-check = Flatten all comments and markup ({ $count })
 flatten-scripts-warn = This form runs scripts (calculations, checks). Flattened fields stop running them.
 flatten-signed-warn = Its digital signatures will no longer be valid.
 flatten-btn-both = Flatten forms and markup
 flatten-btn-forms = Flatten form fields
 flatten-btn-markup = Flatten markup
 flatten-choose-one = Choose what to flatten.
-flatten-done-both = Flattened { $forms } fields and { $markup } comments
+flatten-done-both = Flattened form fields ({ $forms }) and annotations ({ $markup })
 flatten-done-forms = { $count ->
     [one] Flattened { $count } form field
    *[other] Flattened { $count } form fields
 }
 flatten-done-markup = { $count ->
-    [one] Flattened { $count } comment
-   *[other] Flattened { $count } comments
+    [one] Flattened { $count } annotation
+   *[other] Flattened { $count } annotations
 }
 
 # Export pages as images & embedded images dialogs.

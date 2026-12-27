@@ -294,6 +294,7 @@ fn place(s: &mut App, page: usize, pt: [f64; 2]) {
     if let Some(OpResult::Annot(r)) = super::apply(s, Op::AddStamp { page, center: [cx, cy], width: w, angle: 0.0, look, author: name(s), id, date }) {
         s.edit.mk.tool = Tool::Select;
         s.edit.mk.picked = Some((page, r));
+        super::flatten::offer(s);
     }
 }
 
