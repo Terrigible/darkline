@@ -15,6 +15,7 @@ use std::{
 };
 
 mod appearance;
+pub use appearance::SignerDetails;
 mod validation;
 
 mod verify;
@@ -199,7 +200,8 @@ fn set_appearance(doc: &mut EditDoc, widget: Ref, page: usize, rect: [f64; 4], o
     let rotate = PageGeom::of(doc, doc.page(page)?).rotate;
     let [x, y, right, bottom] = rect;
     if options.show_details {
-        let stream = appearance::details(doc, options, date, [right - x, bottom - y], rotate)?;
+        let details = SignerDetails::at(options.identity.display_name(), date, options.reason, options.location);
+        let stream = appearance::details(doc, options.appearance, &details, [right - x, bottom - y], rotate)?;
         return set_normal(doc, widget, stream);
     }
     let sig = options.appearance.ok_or_else(|| invalid("choose a visual signature or show signing details"))?;

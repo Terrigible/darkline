@@ -37,7 +37,8 @@ pub(in crate::edit) struct State {
     fields: Vec<String>,
     field: usize,
     pub(super) artwork: usize,
-    pub(super) show_details: bool,
+    show_details: bool,
+    pub(super) preview_details: Option<certificate::SignerDetails>,
     reason: TextEdit,
     location: TextEdit,
     pub(super) placing: bool,
@@ -79,6 +80,7 @@ enum Store {
 
 struct Choice {
     name: String,
+    signer: String,
     needs_pin: bool,
     details: String,
     fingerprint: String,
@@ -193,6 +195,7 @@ pub(super) fn close(s: &mut App) {
 pub(super) fn placed(s: &mut App, page: usize, rect: [f64; 4]) {
     let st = &mut s.edit.sg.cert;
     st.placing = false;
+    st.preview_details = None;
     st.placed = Some((page, rect));
 }
 
@@ -220,6 +223,7 @@ pub(super) fn poll(s: &mut App) -> super::Poll {
         // retry, error and choices included, still goes with its document.
         if st.placing {
             st.placing = false;
+            st.preview_details = None;
             s.edit.sg.placing = None;
         }
         if !st.choices.is_empty() && st.error.is_some() {
@@ -509,12 +513,11 @@ fn load(s: &mut App, tx: &mut Tx) {
         let choices = ids
             .into_iter()
             .map(|id| {
-                let name = match &id.token {
-                    Some(token) => format!("{} · {token}", id.display_name()),
-                    None => id.display_name(),
-                };
+                let signer = id.display_name();
+                let name = id.token.as_ref().map_or_else(|| signer.clone(), |token| format!("{signer} · {token}"));
                 Choice {
                     name: format!("{name} · {}", &id.fingerprint[..12]),
+                    signer,
                     needs_pin: id.needs_pin,
                     details: t::cert_issuer(id.issuer_name(), &id.expires[..10]),
                     fingerprint: id.fingerprint.clone(),
@@ -554,6 +557,12 @@ fn save(s: &mut App, tx: &mut Tx) {
         return;
     }
     if st.needs_position() {
+        let details = if st.show_details {
+            let Some(choice) = st.choices.get(st.identity) else { return };
+            Some(certificate::SignerDetails::for_preview(choice.signer.clone(), &st.reason.text, &st.location.text))
+        } else {
+            None
+        };
         crate::reading::leave(s);
         crate::arrange::leave_grid(s);
         super::super::crop::close(s);
@@ -562,6 +571,7 @@ fn save(s: &mut App, tx: &mut Tx) {
         crate::snapshot::close(s);
         s.edit.placement.invalidate();
         s.edit.sg.placing = s.edit.sg.cert.artwork.checked_sub(1);
+        s.edit.sg.cert.preview_details = details;
         s.edit.sg.cert.placing = true;
         return;
     }

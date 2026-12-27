@@ -1,4 +1,4 @@
-use super::{EditDoc, Obj, Options, sign};
+use super::{EditDoc, Obj, pages, set_normal, sign, widget};
 use crate::edit::{chain, scripts::Setter};
 use crate::pdf::Dict;
 use crate::util::{invalid, pdf_date};
@@ -6,8 +6,39 @@ use kurbo::{Rect, Shape};
 use reader_core::Result;
 use std::fmt::Write;
 
+/// Only the visible lines travel to a preview worker. Signing uses the time of the actual save.
+#[derive(Clone)]
+pub struct SignerDetails {
+    lines: Vec<String>,
+}
+
+impl SignerDetails {
+    pub fn for_preview(name: String, reason: &str, location: &str) -> Self {
+        Self::at(name, &pages::now_pdf_date(), reason, location)
+    }
+
+    pub(super) fn at(name: String, date: &str, reason: &str, location: &str) -> Self {
+        let mut lines = vec![name, pdf_date(date).replace('T', " ").replace('Z', " UTC")];
+        for (label, value) in [("Reason", reason), ("Location", location)] {
+            if !value.trim().is_empty() {
+                lines.push(format!("{label}: {}", value.trim()));
+            }
+        }
+        Self { lines }
+    }
+
+    pub fn render(&self, artwork: Option<&sign::Signature>, size: [f32; 2], height: u32, theme: reader_core::PageTheme) -> Result<reader_core::Bitmap> {
+        sign::preview(size, height, [0; 4], theme, |doc, w, h| {
+            let field = widget(doc, 0, [0.0, 0.0, w, h])?;
+            let stream = details(doc, artwork, self, [w, h], 0)?;
+            set_normal(doc, field, stream)?;
+            Ok(field)
+        })
+    }
+}
+
 /// Lay out in displayed page space, y up. The form turns the whole composition against /Rotate.
-pub(super) fn details(doc: &mut EditDoc, options: &Options<'_>, date: &str, size: [f64; 2], rotate: i32) -> Result<Obj> {
+pub(super) fn details(doc: &mut EditDoc, artwork: Option<&sign::Signature>, signer: &SignerDetails, size: [f64; 2], rotate: i32) -> Result<Obj> {
     let [w, h] = size;
     if !size.iter().all(|v| v.is_finite() && *v > 0.0) {
         return Err(invalid("choose a visible signature field"));
@@ -16,7 +47,7 @@ pub(super) fn details(doc: &mut EditDoc, options: &Options<'_>, date: &str, size
     let mut text = Rect::new(pad, pad, w - pad, h - pad);
     let mut body = String::new();
     let mut image = None;
-    if let Some(sig) = options.appearance {
+    if let Some(sig) = artwork {
         let mut art = text;
         if w >= 2.2 * h {
             art.x1 = w * 0.4 - pad;
@@ -37,17 +68,10 @@ pub(super) fn details(doc: &mut EditDoc, options: &Options<'_>, date: &str, size
         let _ = writeln!(body, "q {k:.9} 0 0 {k:.9} {x:.6} {y:.6} cm\n{ink}Q");
     }
 
-    let name = options.identity.display_name();
-    if name.trim().is_empty() {
+    if signer.lines[0].trim().is_empty() {
         return Err(invalid("the signing certificate has no name to display"));
     }
-    let mut lines = vec![name, pdf_date(date).replace('T', " ").replace('Z', " UTC")];
-    for (label, value) in [("Reason", options.reason), ("Location", options.location)] {
-        if !value.trim().is_empty() {
-            lines.push(format!("{label}: {}", value.trim()));
-        }
-    }
-    let fonts = draw_text(doc, &mut body, text, &lines)?;
+    let fonts = draw_text(doc, &mut body, text, &signer.lines)?;
     let mut res = Dict::new();
     res.set("Font", fonts);
     Ok(sign::appearance_stream(doc, size, rotate, body, image, res))
